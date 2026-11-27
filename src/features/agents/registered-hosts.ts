@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { relayOrigin } from "../communities/destination";
 import type { NipOaAuthorization } from "../host/service";
 
 export type RegisteredHostScope = Readonly<{
@@ -62,6 +63,16 @@ export type RegisteredHostModel = Readonly<{
   id: string;
   name: string | null;
   description: string | null;
+}>;
+
+export type HostedSettings = Readonly<{
+  host: string;
+  generation: string;
+  hostLabel: string | null;
+  runtimeId: string;
+  modelId: string | null;
+  effort: string | null;
+  instructions: string | null;
 }>;
 
 export type RegisteredHostModels = Readonly<{
@@ -154,6 +165,20 @@ export function nativeRegisteredHosts(
       signal: AbortSignal,
     ): Promise<RegisteredHostStatus> =>
       run(signal, "registered_host_status", (s) => ({ ...s, ...input })),
+    settings: (
+      agent: Readonly<{ pubkey: string; relay: string; owner: string }>,
+      signal: AbortSignal,
+    ): Promise<HostedSettings> =>
+      run(signal, "registered_host_settings", (scope) => {
+        if (
+          agent.owner !== scope.owner ||
+          relayOrigin(agent.relay) !== scope.community
+        )
+          throw new Error(
+            "Select this agent’s community and owner to view its host settings.",
+          );
+        return { ...scope, pubkey: agent.pubkey };
+      }),
     models: (
       input: Readonly<{
         host: string;

@@ -8,6 +8,7 @@
     "allow-registered-host-provision",
     "allow-registered-host-activate",
     "allow-registered-host-models",
+    "allow-registered-host-settings",
     "allow-registered-host-profile",
     "allow-registered-host-remove",
     "allow-huddle-window-reset-incoming",

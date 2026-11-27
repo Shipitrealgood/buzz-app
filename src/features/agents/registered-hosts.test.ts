@@ -142,6 +142,31 @@ describe("native registered host recovery", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it("reads saved settings by agent key only in the open profile's own community and account", async () => {
+    const hosts = nativeRegisteredHosts(() => original);
+    const agent = {
+      pubkey: "12".repeat(32),
+      owner: original.owner,
+      relay: "wss://example.org",
+    };
+    const signal = new AbortController().signal;
+    await expect(
+      hosts.settings({ ...agent, owner: "34".repeat(32) }, signal),
+    ).rejects.toThrow();
+    await expect(
+      hosts.settings({ ...agent, relay: "wss://other.example.org" }, signal),
+    ).rejects.toThrow();
+    expect(call).not.toHaveBeenCalled();
+    call.mockResolvedValue({ runtimeId: "main/claude", modelId: "model-a" });
+    await expect(hosts.settings(agent, signal)).resolves.toMatchObject({
+      modelId: "model-a",
+    });
+    expect(call).toHaveBeenCalledExactlyOnceWith("registered_host_settings", {
+      ...original,
+      pubkey: agent.pubkey,
+    });
+  });
+
   it("invokes all 6 host provider commands within the current scope", async () => {
     const host = "cd".repeat(32);
     const generation = "ef".repeat(32);

@@ -2034,6 +2034,7 @@ async function openHostedForm(
   const revision = "aa".repeat(32);
   const hosts = {
     recover: vi.fn(),
+    settings: vi.fn(),
     status: vi.fn(async () => ({
       availability: "current" as const,
       catalogRevision: revision,

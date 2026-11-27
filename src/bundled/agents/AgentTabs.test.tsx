@@ -13,6 +13,14 @@ import type {
 import { useId, useLayoutEffect, useState } from "react";
 import { AgentSaveButton } from "../../features/agents/AgentSaveButton";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import {
+  createRegisteredHostType,
+  EMPTY_HOSTED_CONFIG,
+} from "./registeredHostType";
+import {
+  nativeRegisteredHosts,
+  type HostedSettings,
+} from "../../features/agents/registered-hosts";
 import { AgentTabs } from "./AgentTabs";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 
@@ -114,6 +122,54 @@ function editingFixture(split: boolean, save = vi.fn(async () => {})) {
   };
   return { props, save };
 }
+
+it("reads the current hosted agent's launch settings after Create has cleared the draft", async () => {
+  const { props } = editingFixture(true);
+  const hosts = nativeRegisteredHosts(() => undefined);
+  let first!: (value: HostedSettings) => void;
+  const lookup = vi.spyOn(hosts, "settings").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        first = resolve;
+      }),
+  );
+  const saved = {
+    host: "a".repeat(64),
+    generation: "b".repeat(64),
+    hostLabel: "Second host",
+    runtimeId: "main/claude",
+    modelId: "model-b",
+    effort: null,
+    instructions: "Keep answers concise.",
+  };
+  lookup.mockResolvedValueOnce(saved);
+  const Identity = createRegisteredHostType(hosts).tabs?.[0]?.component;
+  if (!Identity) throw new Error("Missing registered host settings tab");
+  const show = (key: string) => (
+    <Identity
+      agent={{
+        ...props.agent,
+        key,
+        pubkey: key,
+        config: EMPTY_HOSTED_CONFIG,
+        place: "hosted",
+      }}
+      save={vi.fn()}
+      settingsSection="identity"
+    />
+  );
+  const view = render(show("1".repeat(64)));
+  view.rerender(show("2".repeat(64)));
+  expect(await screen.findByText("Second host")).toBeVisible();
+  expect(screen.getByText("model-b")).toBeVisible();
+  expect(screen.getByText("Automatic")).toBeVisible();
+  expect(screen.getByText("Keep answers concise.")).toBeVisible();
+  await act(async () =>
+    first({ ...saved, hostLabel: "First host", modelId: "old-model" }),
+  );
+  expect(screen.queryByText("First host")).not.toBeInTheDocument();
+  expect(lookup.mock.calls[0]?.[1].aborted).toBe(true);
+});
 
 it.each(["here", "hosted"] as const)(
   "does not duplicate management content as Identity for %s agents without a settings tab",

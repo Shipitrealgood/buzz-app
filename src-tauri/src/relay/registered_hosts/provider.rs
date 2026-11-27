@@ -855,6 +855,74 @@ pub(crate) async fn registered_host_models<R: tauri::Runtime>(
     };
     read.await.map_err(|e| e.to_string())
 }
+/// Owner-visible launch settings, projected from the same records used at deployment.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostedSettings {
+    pub(super) host: String,
+    pub(super) generation: String,
+    pub(super) host_label: Option<String>,
+    pub(super) runtime_id: String,
+    pub(super) model_id: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) instructions: Option<String>,
+}
+
+pub(super) fn settings_inner(s: &Session<'_>, d: &Device, pubkey: &str) -> Result<HostedSettings> {
+    let keys = s.keys()?;
+    let pk = PublicKey::from_hex(pubkey)?;
+    let reservation = d
+        .reservation(&s.community, &keys, &pk)?
+        .context("No saved host placement for this agent on this device")?;
+    ensure!(
+        reservation.state == Active,
+        "The agent has no completed host setup"
+    );
+    let id = reservation
+        .operation_id
+        .as_deref()
+        .context("Missing deployment")?;
+    let intent = d
+        .deployment_intent(&s.community, &keys, id)?
+        .context("Missing deployment")?;
+    let authority = &intent.protected.authority;
+    ensure!(
+        authority.agent == pk
+            && authority.scope == reservation.scope
+            && authority.operation_id == id,
+        "Agent deployment mismatch"
+    );
+    let snapshot = d.restore_materialization(&s.community, &keys, &intent)?;
+    let host = d.view(&s.community, &keys, &reservation.scope)?;
+    Ok(HostedSettings {
+        host: host.scope.host.to_hex(),
+        generation: host.scope.generation,
+        host_label: host.label,
+        runtime_id: reservation.runtime_id,
+        model_id: serde_json::from_value(snapshot["record"]["model"].clone())?,
+        effort: reservation.config.effort,
+        instructions: reservation.config.instructions,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn registered_host_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    identity: tauri::State<'_, IdentityHost>,
+    community: String,
+    owner: String,
+    pubkey: String,
+) -> Result<HostedSettings, String> {
+    with_dev(
+        (&app, &identity),
+        &owner,
+        &community,
+        Some(&pubkey),
+        async |s, d| settings_inner(s, d, &pubkey),
+    )
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn registered_host_profile<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

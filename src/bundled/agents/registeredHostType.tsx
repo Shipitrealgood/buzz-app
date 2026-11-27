@@ -7,12 +7,15 @@ import type {
   AgentViewProps,
 } from "../../features/agents/service";
 import type {
+  HostedSettings,
   RegisteredHostModels,
   RegisteredHostRuntime,
   RegisteredHostStatus,
   nativeRegisteredHosts,
 } from "../../features/agents/registered-hosts";
 import { CpuIcon } from "../../shared/design-system/icons";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { Select } from "../../shared/design-system/ui/Select";
@@ -428,6 +431,72 @@ export function createRegisteredHostType(
     );
   }
 
+  function IdentitySettings({ agent }: Pick<AgentViewProps, "agent">) {
+    const { owner, relay, pubkey } = agent;
+    const [settings, setSettings] = useState<HostedSettings>();
+    const [error, setError] = useState("");
+    useEffect(() => {
+      const ctrl = new AbortController();
+      void hosts.settings({ owner, relay, pubkey }, ctrl.signal).then(
+        (result) => {
+          if (!ctrl.signal.aborted) setSettings(result);
+        },
+        (reason) => {
+          if (!ctrl.signal.aborted)
+            setError(errMsg(reason, "Could not load the saved host settings."));
+        },
+      );
+      return () => ctrl.abort();
+    }, [owner, relay, pubkey]);
+
+    return (
+      <LoadingRegion
+        pending={!settings && !error}
+        label="Loading host settings…"
+        statusVisibility="screen-reader"
+        feedback={
+          error ? (
+            <p role="alert" className="m-0 text-body-sm text-danger">
+              {error}
+            </p>
+          ) : undefined
+        }
+      >
+        {settings && (
+          <SettingsGroup>
+            <PreferenceRow
+              title="Runs on"
+              trailing={
+                settings.hostLabel ||
+                abbreviatedPublicKey(settings.host) ||
+                settings.host
+              }
+            />
+            <PreferenceRow
+              title="Harness"
+              trailing={runtimeTitle({
+                runtimeId: settings.runtimeId,
+                harnessId: null,
+              })}
+            />
+            <PreferenceRow
+              title="Model"
+              trailing={settings.modelId ?? "Harness default"}
+            />
+            <PreferenceRow
+              title="Thinking"
+              trailing={settings.effort ?? "Automatic"}
+            />
+            <PreferenceRow
+              title="Instructions"
+              subtitle={settings.instructions || "No instructions saved."}
+            />
+          </SettingsGroup>
+        )}
+      </LoadingRegion>
+    );
+  }
+
   return {
     id: "registered-host",
     title: "Registered host",
@@ -472,16 +541,10 @@ export function createRegisteredHostType(
         }: AgentViewProps<HostedAgentConfig>) => (
           <div className="grid gap-4">
             {settingsSection !== "runtime" && (
-              <SettingsGroup>
-                <PreferenceRow
-                  title="Host"
-                  trailing={
-                    <span className="text-body-sm text-secondary">
-                      {agent.config?.hostLabel || "Registered host"}
-                    </span>
-                  }
-                />
-              </SettingsGroup>
+              <IdentitySettings
+                key={JSON.stringify([agent.owner, agent.relay, agent.pubkey])}
+                agent={agent}
+              />
             )}
             {settingsSection !== "identity" && settingsContent}
           </div>

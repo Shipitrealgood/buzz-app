@@ -30,6 +30,11 @@ fn recovery_ipc_refuses_another_owner_before_opening_storage_or_network() {
             UNAVAILABLE,
         ),
         (
+            "registered_host_settings",
+            json!({"community": COMMUNITY, "owner": other_owner, "pubkey": keys(3).public_key().to_hex()}),
+            "Active identity changed",
+        ),
+        (
             "registered_host_models",
             json!({ "input": { "community": COMMUNITY, "owner": other_owner,
             "host": keys(3).public_key().to_hex(), "generation": "aa".repeat(32), "runtimeId": "acp/claude",
@@ -745,6 +750,7 @@ async fn hosted_lifecycle(requires_retry: bool) {
                                             }],
                                             agent_default_model: None,
                                             selected_model: None,
+                                            thinking_levels: None,
                                         },
                                     },
                                 }),
@@ -1001,6 +1007,14 @@ async fn hosted_lifecycle(requires_retry: bool) {
             .as_deref(),
         requires_retry.then_some("high")
     );
+    let saved = provider::settings_inner(&session, device, &prov.pubkey).unwrap();
+    assert_eq!(saved.host, scope.host.to_hex());
+    assert_eq!(saved.generation, scope.generation);
+    assert_eq!(saved.runtime_id, "acp/claude");
+    assert_eq!(saved.model_id.as_deref(), Some("claude-sonnet"));
+    assert_eq!(saved.effort.as_deref(), requires_retry.then_some("high"));
+    assert_eq!(saved.instructions.as_deref(), Some("You are helpful."));
+    assert!(provider::settings_inner(&session, device, &keys(9).public_key().to_hex()).is_err());
     // 3. Profile rename publishes agent-signed kind 0 without redeploy
     provider::profile_inner(
         &session,

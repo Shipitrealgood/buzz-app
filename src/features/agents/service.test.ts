@@ -23743,6 +23743,7 @@ it("retries registered-host activation with the original identity and protects t
   );
   const hosts = {
     recover: vi.fn(),
+    settings: vi.fn(),
     status: vi.fn(),
     models: vi.fn(),
     provision: vi.fn(async () => ({
