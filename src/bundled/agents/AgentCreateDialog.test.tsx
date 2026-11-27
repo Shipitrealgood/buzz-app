@@ -2054,6 +2054,7 @@ async function openHostedForm(
             generation: string;
             runtimeId: string;
             catalogRevision: string;
+            modelId?: string;
           },
           signal: AbortSignal,
         ) => Promise<ReturnType<typeof hostModels>>
@@ -2278,6 +2279,98 @@ it("uses only the latest harness catalog and creates the selected host model in 
         modelId: "gpt-current",
         catalogRevision: revision,
       }),
+    }),
+  );
+});
+
+it("looks up Thinking only for the chosen host model and sends the chosen level on Create", async () => {
+  const { hosts, agents, select, user } = await hostedForm();
+  const { createRegisteredHostType } = await import("./registeredHostType");
+  const remote = createRegisteredHostType(hosts).remote;
+  if (!remote) throw new Error("Expected a remote provider");
+  hosts.models.mockImplementation(async ({ modelId }) => {
+    const models = ["gpt-first", "gpt-second"].map((id) => ({
+      id,
+      name: id,
+      description: null,
+    }));
+    const value = modelId === "gpt-first" ? "low" : "deep";
+    return {
+      ...hostModels(""),
+      models: {
+        state: "available",
+        catalog: {
+          models,
+          selectedModel: modelId,
+          thinkingLevels: modelId ? [{ value, name: value.toUpperCase() }] : [],
+        },
+      },
+    };
+  });
+  const pick = async (id: string) => {
+    await user.click(screen.getByRole("button", { name: /Model:/i }));
+    (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
+    await user.keyboard("{ArrowRight}");
+    await user.click(await screen.findByRole("menuitemradio", { name: id }));
+  };
+  await select("Harness", "Codex");
+  expect(hosts.models).toHaveBeenCalledTimes(1);
+  await pick("gpt-first");
+  await select("Thinking", "LOW");
+  await pick("gpt-second");
+  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
+    "Automatic",
+  );
+  await user.click(screen.getByRole("combobox", { name: "Thinking" }));
+  expect(screen.queryByRole("option", { name: "LOW" })).not.toBeInTheDocument();
+  await user.click(await screen.findByRole("option", { name: "DEEP" }));
+  agents.create.mockImplementation(async (input: NewAgent) => {
+    await remote.provision({
+      ...input,
+      community: placement.community,
+      signal: new AbortController().signal,
+    });
+    return { pubkey: "11".repeat(32) };
+  });
+  await user.click(createButton());
+  expect(hosts.models.mock.calls.map(([q]) => q.modelId)).toEqual([
+    undefined,
+    "gpt-first",
+    "gpt-second",
+  ]);
+  expect(hosts.provision).toHaveBeenCalledWith(
+    expect.objectContaining({ effort: "deep" }),
+    expect.any(AbortSignal),
+  );
+});
+it("creates with Automatic when the optional Thinking lookup fails", async () => {
+  const { hosts, agents, select, user } = await hostedForm();
+  const catalog = hostModels("gpt-current");
+  hosts.models
+    .mockResolvedValueOnce({
+      ...catalog,
+      models: {
+        ...catalog.models,
+        catalog: Object.assign({}, catalog.models.catalog, {
+          thinkingLevels: [],
+        }),
+      },
+    })
+    .mockRejectedValueOnce(new Error("Host offline"));
+  await select("Harness", "Codex");
+  await user.click(screen.getByRole("button", { name: /Model:/i }));
+  (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "gpt-current" }),
+  );
+  expect(
+    await screen.findByRole("combobox", { name: "Thinking" }),
+  ).toHaveTextContent("Automatic");
+  await user.click(createButton());
+  expect(agents.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      config: expect.objectContaining({ modelId: "gpt-current", effort: "" }),
     }),
   );
 });

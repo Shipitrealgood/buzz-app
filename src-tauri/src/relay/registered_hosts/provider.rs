@@ -124,6 +124,7 @@ pub(crate) struct ModelsInput {
     generation: String,
     runtime_id: String,
     catalog_revision: String,
+    model_id: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -834,11 +835,12 @@ pub(crate) async fn registered_host_models<R: tauri::Runtime>(
             // The signed request has a 60-second lifetime. Never extend it in the UI.
             let expires = now_secs()? + 60;
             let models = registry
-                .models(
+                .models_for(
                     &|| s.keys(),
                     &scope,
                     &input.runtime_id,
                     &input.catalog_revision,
+                    input.model_id.as_deref(),
                 )
                 .await?;
             Ok(HostModelsView {

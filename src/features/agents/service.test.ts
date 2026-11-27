@@ -23762,6 +23762,7 @@ it("retries registered-host activation with the original identity and protects t
     generation: "b".repeat(64),
     runtimeId: "acp/claude",
     modelId: "claude-sonnet",
+    effort: "deep",
     instructions: "Be concise",
     catalogRevision: "c".repeat(64),
     modelsExpireAt: Math.floor(Date.now() / 1000) + 60,
@@ -23772,6 +23773,9 @@ it("retries registered-host activation with the original identity and protects t
   expect(records.publish).not.toHaveBeenCalled();
   await expect(
     service.create({ ...draft, config: { ...config, host: "d".repeat(64) } }),
+  ).rejects.toThrow("original host");
+  await expect(
+    service.create({ ...draft, config: { ...config, effort: "low" } }),
   ).rejects.toThrow("original host");
   const agent = await service.create({
     ...draft,
@@ -23791,6 +23795,7 @@ it("retries registered-host activation with the original identity and protects t
     expect(input).toMatchObject({
       pubkey: hostedKey,
       modelId: "claude-sonnet",
+      effort: "deep",
       host: config.host,
       runtimeId: config.runtimeId,
     });

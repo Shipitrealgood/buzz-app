@@ -28,6 +28,7 @@ export type HostedAgentConfig = Readonly<{
   harnessId?: string;
   instructions: string;
   modelId: string;
+  effort?: string;
   catalogRevision?: string;
   modelsExpireAt?: number;
 }>;
@@ -72,6 +73,86 @@ function readinessMessage(obs: RegisteredHostModels | undefined): string {
   }
 }
 
+// Both the picker and the pre-create freshness check use the selected host model.
+function thinkingLevels(
+  obs: RegisteredHostModels | undefined,
+  modelId: string,
+) {
+  if (
+    !obs ||
+    readinessMessage(obs) ||
+    obs.expiresAt * 1000 <= Date.now() ||
+    obs.models.state !== "available" ||
+    obs.models.catalog.selectedModel !== modelId
+  )
+    return [];
+  return obs.models.catalog.thinkingLevels ?? [];
+}
+
+/** Model-specific host picker for agent settings. Automatic sends no override. */
+function HostedThinking({
+  hosts,
+  config,
+  revision,
+  disabled,
+  onChange,
+}: {
+  hosts: RegisteredHostsClient;
+  config: HostedAgentConfig;
+  revision: string;
+  disabled: boolean;
+  onChange: (effort: string, validUntil: number) => void;
+}) {
+  const { host, generation, runtimeId, modelId, effort } = config;
+  const [detail, setDetail] = useState<RegisteredHostModels>();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void hosts
+      .models(
+        { host, generation, runtimeId, catalogRevision: revision, modelId },
+        ctrl.signal,
+      )
+      .then(
+        (result) => {
+          if (!ctrl.signal.aborted) setDetail(result);
+        },
+        () => {
+          /* The optional lookup can fail while Automatic remains usable. */
+        },
+      );
+    return () => ctrl.abort();
+  }, [hosts, host, generation, runtimeId, revision, modelId]);
+  const levels = thinkingLevels(detail, modelId);
+  return (
+    <PreferenceRow
+      title="Thinking"
+      trailing={
+        <Select
+          label="Thinking"
+          variant="compact"
+          align="end"
+          value={effort ?? ""}
+          valueLabel={effort ? undefined : "Automatic"}
+          valueSuffix={effort ? undefined : " · Default"}
+          disabled={disabled || (!levels.length && !effort)}
+          groups={[
+            {
+              label: "",
+              options: [
+                { value: "", label: "Automatic" },
+                ...levels.map((l) => ({ value: l.value, label: l.name })),
+              ],
+            },
+          ]}
+          onValueChange={(value) =>
+            onChange(value, value && detail ? detail.expiresAt : Infinity)
+          }
+        />
+      }
+    />
+  );
+}
+
 export function createRegisteredHostType(
   hosts: RegisteredHostsClient,
 ): AgentType<HostedAgentConfig> {
@@ -82,7 +163,13 @@ export function createRegisteredHostType(
     if (cfg.modelsExpireAt * 1000 <= Date.now()) {
       const { host, generation, runtimeId, catalogRevision } = cfg;
       const result = await hosts.models(
-        { host, generation, runtimeId, catalogRevision },
+        {
+          host,
+          generation,
+          runtimeId,
+          catalogRevision,
+          ...(cfg.effort ? { modelId: cfg.modelId } : {}),
+        },
         signal,
       );
       const problem = readinessMessage(result);
@@ -94,6 +181,13 @@ export function createRegisteredHostType(
       )
         throw new Error(
           "The selected model is no longer available. Refresh and choose a model.",
+        );
+      if (
+        cfg.effort &&
+        !thinkingLevels(result, cfg.modelId).some((l) => l.value === cfg.effort)
+      )
+        throw new Error(
+          "The selected Thinking level is no longer available. Choose a level again.",
         );
     }
     signal.throwIfAborted();
@@ -193,6 +287,9 @@ export function createRegisteredHostType(
         ? observation.models.catalog.models
         : [];
     const chosenModel = models.find((m) => m.id === cfg.modelId);
+    const supportsThinking =
+      observation?.models.state === "available" &&
+      observation.models.catalog.thinkingLevels !== undefined;
     const note =
       error ||
       (expired
@@ -244,6 +341,7 @@ export function createRegisteredHostType(
                   setObservation(undefined);
                   onChange({
                     ...rest,
+                    effort: "",
                     runtimeId,
                     ...(found?.harnessId ? { harnessId: found.harnessId } : {}),
                     modelId: "",
@@ -270,11 +368,34 @@ export function createRegisteredHostType(
                 if (revision)
                   onChange({
                     ...cfg,
+                    effort: "",
                     modelId,
                     catalogRevision: revision,
                     modelsExpireAt: expiresAt,
                   });
               }}
+            />
+          )}
+          {chosenModel && supportsThinking && revision && (
+            <HostedThinking
+              key={JSON.stringify([
+                cfg.host,
+                cfg.generation,
+                cfg.runtimeId,
+                revision,
+                chosenModel.id,
+              ])}
+              hosts={hosts}
+              config={cfg}
+              revision={revision}
+              disabled={disabled || expired}
+              onChange={(effort, validUntil) =>
+                onChange({
+                  ...cfg,
+                  effort,
+                  modelsExpireAt: Math.min(expiresAt, validUntil),
+                })
+              }
             />
           )}
         </SettingsGroup>
@@ -295,7 +416,7 @@ export function createRegisteredHostType(
               onClick={() => {
                 setStatus(undefined);
                 setObservation(undefined);
-                onChange({ ...cfg, modelId: "" });
+                onChange({ ...cfg, modelId: "", effort: "" });
                 setError("");
               }}
             >
@@ -377,10 +498,11 @@ export function createRegisteredHostType(
           retained.generation !== draft.generation ||
           retained.runtimeId !== draft.runtimeId ||
           retained.instructions !== draft.instructions ||
+          (retained.effort || "") !== (draft.effort || "") ||
           (retained.modelId && retained.modelId !== draft.modelId)
         )
           throw new Error(
-            "This unfinished agent is bound to its original host, harness, model and instructions.",
+            "This unfinished agent is bound to its original host, harness, model, Thinking and instructions.",
           );
       },
       async provision({ name, picture, config, signal }) {
@@ -392,6 +514,7 @@ export function createRegisteredHostType(
             runtimeId: cfg.runtimeId,
             name,
             ...(picture ? { picture } : {}),
+            ...(cfg.effort ? { effort: cfg.effort } : {}),
             ...(cfg.instructions ? { instructions: cfg.instructions } : {}),
           },
           signal,
@@ -412,6 +535,7 @@ export function createRegisteredHostType(
             generation: cfg.generation,
             runtimeId: cfg.runtimeId,
             modelId: cfg.modelId,
+            ...(cfg.effort ? { effort: cfg.effort } : {}),
             ...(cfg.catalogRevision
               ? { catalogRevision: cfg.catalogRevision }
               : {}),

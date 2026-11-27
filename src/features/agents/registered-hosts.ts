@@ -71,7 +71,11 @@ export type RegisteredHostModels = Readonly<{
   models:
     | {
         state: "available";
-        catalog: { models: readonly RegisteredHostModel[] };
+        catalog: {
+          models: readonly RegisteredHostModel[];
+          selectedModel?: string | null;
+          thinkingLevels?: readonly { value: string; name: string }[];
+        };
       }
     | { state: "empty" | "unsupported" }
     | { state: "unavailable"; reason: string };
@@ -156,6 +160,7 @@ export function nativeRegisteredHosts(
         generation: string;
         runtimeId: string;
         catalogRevision: string;
+        modelId?: string;
       }>,
       signal: AbortSignal,
     ): Promise<RegisteredHostModels> =>
