@@ -820,6 +820,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay::registered_hosts::registered_host_activate,
         relay::registered_hosts::registered_host_models,
         relay::registered_hosts::registered_host_settings,
+        relay::registered_hosts::registered_host_save_settings,
+        relay::registered_hosts::registered_host_start,
         relay::registered_hosts::registered_host_profile,
         relay::registered_hosts::registered_host_remove,
         relay_upload_begin,

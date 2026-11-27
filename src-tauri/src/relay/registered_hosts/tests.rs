@@ -35,6 +35,18 @@ fn recovery_ipc_refuses_another_owner_before_opening_storage_or_network() {
             "Active identity changed",
         ),
         (
+            "registered_host_save_settings",
+            json!({"input":{"community": COMMUNITY, "owner": other_owner, "pubkey": keys(3).public_key().to_hex(),
+              "operationId": "original", "saved": null, "settings": {"model": "gpt", "effort": null, "instructions": null}}}),
+            "Active identity changed",
+        ),
+        (
+            "registered_host_start",
+            json!({"input":{"community": COMMUNITY, "owner": other_owner, "pubkey": keys(3).public_key().to_hex(),
+              "operationId": "original", "saved": null}}),
+            "Active identity changed",
+        ),
+        (
             "registered_host_models",
             json!({ "input": { "community": COMMUNITY, "owner": other_owner,
             "host": keys(3).public_key().to_hex(), "generation": "aa".repeat(32), "runtimeId": "acp/claude",
@@ -705,11 +717,23 @@ async fn hosted_lifecycle(requires_retry: bool) {
                         else {
                             panic!("expected deployment")
                         };
+                        let mode = phase_srv.lock().unwrap().clone();
                         assert_eq!(authority.agent, agent_pk);
+                        assert_eq!(authority.scope, scope_srv);
+                        let model = if mode.starts_with("start-") {
+                            assert_eq!(
+                                config.system_prompt.as_deref(),
+                                Some("Edited instructions")
+                            );
+                            assert_eq!(config.effort, None);
+                            "claude-opus"
+                        } else {
+                            "claude-sonnet"
+                        };
                         assert_eq!(
                             config.model,
                             buzz_core::host_deployment::ModelSelection::Selected {
-                                id: "claude-sonnet".into()
+                                id: model.into()
                             }
                         );
                     }
@@ -764,15 +788,19 @@ async fn hosted_lifecycle(requires_retry: bool) {
                                 "revision": 1
                             })
                         }
-                        "applied" => {
+                        "applied" | "start-applied" | "start-running" => {
                             let revision = authority.expected_revision + 1;
                             *rev_srv.lock().unwrap() = revision;
                             let receipt = wire::result(
                                 &host_srv,
                                 &DeploymentResult {
                                     request: authority.clone(),
-                                    outcome: Outcome::Applied,
-                                    applied_revision: Some(revision),
+                                    outcome: if mode == "start-running" {
+                                        Outcome::Failed
+                                    } else {
+                                        Outcome::Applied
+                                    },
+                                    applied_revision: (mode != "start-running").then_some(revision),
                                 },
                                 t,
                             )
@@ -780,7 +808,7 @@ async fn hosted_lifecycle(requires_retry: bool) {
                             json!({
                                 "event": ev_str,
                                 "result": serde_json::to_string(&receipt).unwrap(),
-                                "state": "applied",
+                                "state": if mode == "start-running" { "failed" } else { "applied" },
                                 "unit_id": "ef".repeat(32),
                                 "revision": revision
                             })
@@ -1015,6 +1043,120 @@ async fn hosted_lifecycle(requires_retry: bool) {
     assert_eq!(saved.effort.as_deref(), requires_retry.then_some("high"));
     assert_eq!(saved.instructions.as_deref(), Some("You are helpful."));
     assert!(provider::settings_inner(&session, device, &keys(9).public_key().to_hex()).is_err());
+    let discover = async |actual: &Scope, runtime: &str, revision: &str, model: Option<&str>| {
+        assert_eq!(actual, &scope);
+        assert_eq!(runtime, "acp/claude");
+        assert_eq!(revision, catalog_rev);
+        Ok(provider::HostModelsView {
+            expires_at: Timestamp::now().as_secs() + 60,
+            readiness: Readiness::LoggedIn,
+            availability: AcpAvailabilityStatus::Available,
+            models: Models::Available {
+                catalog: AgentModelsResponse {
+                    agent_name: "Claude".into(),
+                    agent_version: "1".into(),
+                    supports_switching: true,
+                    models: vec![AgentModelInfo {
+                        id: "claude-opus".into(),
+                        name: None,
+                        description: None,
+                    }],
+                    agent_default_model: None,
+                    selected_model: model.map(str::to_owned),
+                    thinking_levels: Some(vec![]),
+                },
+            },
+        })
+    };
+    let viewed = |settings: &provider::HostedSettings| provider::SettingsInput {
+        community: COMMUNITY.into(),
+        owner: owner.public_key().to_hex(),
+        pubkey: prov.pubkey.clone(),
+        operation_id: settings.operation_id.clone(),
+        saved: settings.saved.clone(),
+    };
+    let draft = buzz_paired_owner::deployment::LaunchSettings {
+        model: "claude-opus".into(),
+        effort: None,
+        instructions: Some("Edited instructions".into()),
+    };
+    let initial_ops = ops.lock().unwrap().len();
+    let input: provider::SaveSettingsInput = serde_json::from_value(json!({
+        "owner": owner.public_key().to_hex(), "community": COMMUNITY, "pubkey": prov.pubkey,
+        "operationId": saved.operation_id, "saved": null,
+        "settings": { "model": "claude-opus", "effort": "removed", "instructions": "Edited instructions" },
+    })).unwrap();
+    let saved =
+        provider::save_settings_inner(&session, device, &input.viewed, input.settings).unwrap();
+    let invalid = provider::start_inner(&session, device, &mut mgmt, &viewed(&saved), &discover)
+        .await
+        .unwrap_err();
+    assert!(
+        invalid.to_string().contains("saved Thinking level"),
+        "{invalid}"
+    );
+    assert_eq!(ops.lock().unwrap().len(), initial_ops);
+    let saved =
+        provider::save_settings_inner(&session, device, &viewed(&saved), draft.clone()).unwrap();
+    assert_eq!(saved.model_id.as_deref(), Some("claude-sonnet"));
+    assert_eq!(saved.saved, Some(draft.clone()));
+    assert_eq!(ops.lock().unwrap().len(), initial_ops);
+    drop(journal);
+    let mut journal = Journal::open(root.path()).unwrap();
+    let device = journal.device.as_mut().unwrap();
+    let reopened = provider::settings_inner(&session, device, &prov.pubkey).unwrap();
+    assert_eq!(reopened.saved, Some(draft.clone()));
+
+    // The host refuses a running placement. The saved edit stays available.
+    *phase_mode.lock().unwrap() = "start-running".into();
+    let denied = provider::start_inner(&session, device, &mut mgmt, &viewed(&reopened), &discover)
+        .await
+        .unwrap();
+    assert!(!denied.applied);
+    assert_eq!(denied.state, "failed");
+    assert_eq!(denied.settings.model_id.as_deref(), Some("claude-sonnet"));
+    assert_eq!(denied.settings.saved, Some(draft));
+    assert_eq!(ops.lock().unwrap().len(), initial_ops + 1);
+
+    // After an explicit retry on the stopped placement, lose progress just
+    // after receiving the signed receipt. Retrying that same click only reads.
+    *phase_mode.lock().unwrap() = "start-applied".into();
+    let fixture =
+        rusqlite::Connection::open(root.path().join("registered-hosts-v1/owner.sqlite")).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TRIGGER interrupt_start BEFORE UPDATE OF data ON deployment_intents
+        WHEN json_extract(NEW.data, '$.phase') = 4 AND json_extract(OLD.data, '$.phase') = 3
+        BEGIN SELECT RAISE(ABORT, 'Start reply interrupted'); END;",
+        )
+        .unwrap();
+    let retry = viewed(&denied.settings);
+    let interrupted = provider::start_inner(&session, device, &mut mgmt, &retry, &discover)
+        .await
+        .unwrap_err();
+    assert!(
+        interrupted.to_string().contains("Start reply interrupted"),
+        "{interrupted}"
+    );
+    fixture
+        .execute_batch("DROP TRIGGER interrupt_start")
+        .unwrap();
+    let confirmed =
+        provider::start_inner(&session, device, &mut mgmt, &retry, async |_, _, _, _| {
+            panic!("recovering a retained Start must not require model discovery")
+        })
+        .await
+        .unwrap();
+    assert!(confirmed.applied);
+    assert_eq!(confirmed.settings.model_id.as_deref(), Some("claude-opus"));
+    assert_eq!(
+        confirmed.settings.instructions.as_deref(),
+        Some("Edited instructions")
+    );
+    assert_eq!(confirmed.settings.effort, None);
+    assert!(confirmed.settings.saved.is_none());
+    assert_eq!(ops.lock().unwrap().len(), initial_ops + 2);
+    assert_eq!(kind0_events.lock().unwrap().len(), 1);
     // 3. Profile rename publishes agent-signed kind 0 without redeploy
     provider::profile_inner(
         &session,

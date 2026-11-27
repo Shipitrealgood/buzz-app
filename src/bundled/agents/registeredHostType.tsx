@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { ModelFamilyMenu } from "../../features/agents/ModelFamilyMenu";
 import type {
@@ -8,7 +15,9 @@ import type {
 } from "../../features/agents/service";
 import type {
   HostedSettings,
+  HostedLaunchSettings,
   RegisteredHostModels,
+  RegisteredHostScope,
   RegisteredHostRuntime,
   RegisteredHostStatus,
   nativeRegisteredHosts,
@@ -42,6 +51,9 @@ export const EMPTY_HOSTED_CONFIG: HostedAgentConfig = {
   instructions: "",
   modelId: "",
 };
+
+const scopeChanged =
+  "The selected account or community changed. Reopen this agent to continue.";
 
 const runtimeTitle = (
   rt: Pick<RegisteredHostRuntime, "runtimeId" | "harnessId">,
@@ -95,12 +107,14 @@ function thinkingLevels(
 /** Model-specific host picker for agent settings. Automatic sends no override. */
 function HostedThinking({
   hosts,
+  scope,
   config,
   revision,
   disabled,
   onChange,
 }: {
   hosts: RegisteredHostsClient;
+  scope: RegisteredHostScope | undefined;
   config: HostedAgentConfig;
   revision: string;
   disabled: boolean;
@@ -109,6 +123,7 @@ function HostedThinking({
   const { host, generation, runtimeId, modelId, effort } = config;
   const [detail, setDetail] = useState<RegisteredHostModels>();
   useEffect(() => {
+    if (hosts.currentScope() !== scope) return;
     const ctrl = new AbortController();
     void hosts
       .models(
@@ -124,7 +139,7 @@ function HostedThinking({
         },
       );
     return () => ctrl.abort();
-  }, [hosts, host, generation, runtimeId, revision, modelId]);
+  }, [hosts, scope, host, generation, runtimeId, revision, modelId]);
   const levels = thinkingLevels(detail, modelId);
   return (
     <PreferenceRow
@@ -202,18 +217,21 @@ export function createRegisteredHostType(
     onChange,
     disabled,
     harnessControl,
+    fixedRuntime = false,
     onReadyChange,
   }: AgentCreateProps<HostedAgentConfig> & {
     harnessControl: ReactNode;
+    fixedRuntime?: boolean;
     onReadyChange?: (ready: boolean) => void;
   }) {
     const cfg = config ?? EMPTY_HOSTED_CONFIG;
+    const [scope] = useState(hosts.currentScope);
     const [status, setStatus] = useState<RegisteredHostStatus>();
     const [observation, setObservation] = useState<RegisteredHostModels>();
     const [error, setError] = useState("");
     const [clock, setClock] = useState(Date.now);
     useEffect(() => {
-      if (status || error) return;
+      if (status || error || hosts.currentScope() !== scope) return;
       const ctrl = new AbortController();
       if (cfg.host && cfg.generation) {
         void hosts
@@ -229,7 +247,7 @@ export function createRegisteredHostType(
           );
       }
       return () => ctrl.abort();
-    }, [cfg.host, cfg.generation, status, error]);
+    }, [scope, cfg.host, cfg.generation, status, error]);
 
     const runtime = status?.runtimes.find((r) => r.runtimeId === cfg.runtimeId);
     const revision =
@@ -242,7 +260,12 @@ export function createRegisteredHostType(
       const ctrl = new AbortController();
       setObservation(undefined);
       setError("");
-      if (revision && status && status.expiresAt * 1000 > Date.now()) {
+      if (
+        revision &&
+        status &&
+        status.expiresAt * 1000 > Date.now() &&
+        hosts.currentScope() === scope
+      ) {
         void hosts
           .models(
             {
@@ -264,7 +287,7 @@ export function createRegisteredHostType(
           );
       }
       return () => ctrl.abort();
-    }, [cfg.host, cfg.generation, cfg.runtimeId, revision, status]);
+    }, [scope, cfg.host, cfg.generation, cfg.runtimeId, revision, status]);
 
     const expiresAt = Math.min(
       status?.expiresAt ?? 0,
@@ -315,51 +338,67 @@ export function createRegisteredHostType(
       <div className="grid gap-3">
         <SettingsGroup>
           {harnessControl}
-          <PreferenceRow
-            title="Harness"
-            trailing={
-              <Select
-                label="Harness"
-                variant="compact"
-                align="end"
-                value={cfg.runtimeId}
-                placeholder={!status ? "Loading…" : "Choose a harness"}
-                disabled={disabled || !status?.runtimes.length || expired}
-                groups={[
-                  {
-                    label: "Host",
-                    options: (status?.runtimes ?? []).map((r) => ({
-                      value: r.runtimeId,
-                      label: runtimeTitle(r),
-                      disabled:
-                        r.availability !== "available" || !r.configSupported,
-                    })),
-                  },
-                ]}
-                onValueChange={(runtimeId) => {
-                  const found = status?.runtimes.find(
-                    (r) => r.runtimeId === runtimeId,
-                  );
-                  const { harnessId: _, ...rest } = cfg;
-                  setObservation(undefined);
-                  onChange({
-                    ...rest,
-                    effort: "",
-                    runtimeId,
-                    ...(found?.harnessId ? { harnessId: found.harnessId } : {}),
-                    modelId: "",
-                  });
-                }}
-              />
-            }
-          />
+          {fixedRuntime ? (
+            <PreferenceRow
+              title="Harness"
+              trailing={runtimeTitle(
+                runtime ?? { runtimeId: cfg.runtimeId, harnessId: null },
+              )}
+            />
+          ) : (
+            <PreferenceRow
+              title="Harness"
+              trailing={
+                <Select
+                  label="Harness"
+                  variant="compact"
+                  align="end"
+                  value={cfg.runtimeId}
+                  placeholder={!status ? "Loading…" : "Choose a harness"}
+                  disabled={disabled || !status?.runtimes.length || expired}
+                  groups={[
+                    {
+                      label: "Host",
+                      options: (status?.runtimes ?? []).map((r) => ({
+                        value: r.runtimeId,
+                        label: runtimeTitle(r),
+                        disabled:
+                          r.availability !== "available" || !r.configSupported,
+                      })),
+                    },
+                  ]}
+                  onValueChange={(runtimeId) => {
+                    const found = status?.runtimes.find(
+                      (r) => r.runtimeId === runtimeId,
+                    );
+                    const { harnessId: _, ...rest } = cfg;
+                    setObservation(undefined);
+                    onChange({
+                      ...rest,
+                      effort: "",
+                      runtimeId,
+                      ...(found?.harnessId
+                        ? { harnessId: found.harnessId }
+                        : {}),
+                      modelId: "",
+                    });
+                  }}
+                />
+              }
+            />
+          )}
           {cfg.runtimeId && (
             <ModelFamilyMenu
               label="Model"
               align="end"
               selected={{
-                id: chosenModel?.id ?? "",
-                label: chosenModel?.name ?? chosenModel?.id ?? "Choose a model",
+                id: chosenModel?.id ?? (fixedRuntime ? cfg.modelId : ""),
+                label:
+                  chosenModel?.name ??
+                  chosenModel?.id ??
+                  (fixedRuntime && cfg.modelId
+                    ? cfg.modelId
+                    : "Choose a model"),
               }}
               models={models.map((m) => ({
                 id: m.id,
@@ -379,7 +418,7 @@ export function createRegisteredHostType(
               }}
             />
           )}
-          {chosenModel && supportsThinking && revision && (
+          {chosenModel && (supportsThinking || cfg.effort) && revision && (
             <HostedThinking
               key={JSON.stringify([
                 cfg.host,
@@ -389,6 +428,7 @@ export function createRegisteredHostType(
                 chosenModel.id,
               ])}
               hosts={hosts}
+              scope={scope}
               config={cfg}
               revision={revision}
               disabled={disabled || expired}
@@ -419,7 +459,8 @@ export function createRegisteredHostType(
               onClick={() => {
                 setStatus(undefined);
                 setObservation(undefined);
-                onChange({ ...cfg, modelId: "", effort: "" });
+                if (!fixedRuntime)
+                  onChange({ ...cfg, modelId: "", effort: "" });
                 setError("");
               }}
             >
@@ -433,10 +474,23 @@ export function createRegisteredHostType(
 
   function IdentitySettings({ agent }: Pick<AgentViewProps, "agent">) {
     const { owner, relay, pubkey } = agent;
+    const [scope] = useState(hosts.currentScope);
     const [settings, setSettings] = useState<HostedSettings>();
+    const [edit, setEdit] = useState<HostedAgentConfig>();
     const [error, setError] = useState("");
+    const [notice, setNotice] = useState("");
+    const [action, setAction] = useState<"save" | "start">();
+    const active = useRef<AbortController | null>(null);
+
+    const launch = (view: HostedSettings): HostedLaunchSettings =>
+      view.saved ?? {
+        model: view.modelId ?? "",
+        effort: view.effort,
+        instructions: view.instructions,
+      };
     useEffect(() => {
       const ctrl = new AbortController();
+      active.current = ctrl;
       void hosts.settings({ owner, relay, pubkey }, ctrl.signal).then(
         (result) => {
           if (!ctrl.signal.aborted) setSettings(result);
@@ -449,49 +503,155 @@ export function createRegisteredHostType(
       return () => ctrl.abort();
     }, [owner, relay, pubkey]);
 
+    const baseline = settings && launch(settings);
+    const config =
+      edit ??
+      (settings &&
+        baseline && {
+          host: settings.host,
+          generation: settings.generation,
+          runtimeId: settings.runtimeId,
+          modelId: baseline.model,
+          instructions: baseline.instructions ?? "",
+          effort: baseline.effort ?? "",
+        });
+    const dirty = Boolean(
+      config &&
+        baseline &&
+        (config.modelId !== baseline.model ||
+          (config.effort || null) !== baseline.effort ||
+          config.instructions !== (baseline.instructions ?? "")),
+    );
+    const busy = action !== undefined;
+    useAgentSaveState(dirty, busy);
+    async function apply(choice: "save" | "start") {
+      const ctrl = active.current;
+      if (!settings || !config || busy || !ctrl || ctrl.signal.aborted) return;
+      setError("");
+      setNotice("");
+      if (scope !== hosts.currentScope()) {
+        setError(scopeChanged);
+        return;
+      }
+      setAction(choice);
+      try {
+        if (choice === "save") {
+          const result = await hosts.saveSettings(
+            agent,
+            settings,
+            {
+              model: config.modelId,
+              effort: config.effort || null,
+              instructions: config.instructions || null,
+            },
+            ctrl.signal,
+          );
+          if (!ctrl.signal.aborted) {
+            setSettings(result);
+            setEdit(undefined);
+          }
+        } else {
+          const result = await hosts.start(agent, settings, ctrl.signal);
+          if (!ctrl.signal.aborted) {
+            setSettings(result.settings);
+            setEdit(undefined);
+            if (result.applied) setNotice("The host confirmed Start.");
+            else
+              setError(
+                `Start was not confirmed (${result.state}). Check that the agent is stopped on the host, then retry.`,
+              );
+          }
+        }
+      } catch (reason) {
+        if (!ctrl.signal.aborted)
+          setError(errMsg(reason, "Host settings operation failed."));
+      } finally {
+        if (!ctrl.signal.aborted) setAction(undefined);
+      }
+    }
+
+    if (hosts.currentScope() !== scope)
+      return (
+        <p role="alert" className="m-0 text-body-sm text-danger">
+          {scopeChanged}
+        </p>
+      );
+
     return (
       <LoadingRegion
         pending={!settings && !error}
         label="Loading host settings…"
         statusVisibility="screen-reader"
-        feedback={
-          error ? (
-            <p role="alert" className="m-0 text-body-sm text-danger">
-              {error}
-            </p>
-          ) : undefined
-        }
       >
-        {settings && (
-          <SettingsGroup>
-            <PreferenceRow
-              title="Runs on"
-              trailing={
-                settings.hostLabel ||
-                abbreviatedPublicKey(settings.host) ||
-                settings.host
+        {settings && config && (
+          <div className="grid gap-3">
+            <CreateConfiguration
+              config={config}
+              disabled={busy}
+              onChange={setEdit}
+              fixedRuntime
+              harnessControl={
+                <PreferenceRow
+                  title="Runs on"
+                  trailing={
+                    settings.hostLabel ||
+                    abbreviatedPublicKey(settings.host) ||
+                    settings.host
+                  }
+                />
               }
             />
-            <PreferenceRow
-              title="Harness"
-              trailing={runtimeTitle({
-                runtimeId: settings.runtimeId,
-                harnessId: null,
-              })}
+            <AgentInstructions
+              value={config.instructions}
+              disabled={busy}
+              onChange={(instructions) => setEdit({ ...config, instructions })}
             />
-            <PreferenceRow
-              title="Model"
-              trailing={settings.modelId ?? "Harness default"}
-            />
-            <PreferenceRow
-              title="Thinking"
-              trailing={settings.effort ?? "Automatic"}
-            />
-            <PreferenceRow
-              title="Instructions"
-              subtitle={settings.instructions || "No instructions saved."}
-            />
-          </SettingsGroup>
+            <SettingsGroup>
+              <PreferenceRow
+                title="Last applied on host"
+                subtitle={settings.instructions || "No instructions saved."}
+                trailing={`${settings.modelId ?? "Harness default"} · ${settings.effort ?? "Automatic"}`}
+              />
+            </SettingsGroup>
+            {settings.saved && (
+              <SettingsGroup>
+                <PreferenceRow
+                  title="Saved on this desktop for the next Start"
+                  subtitle={
+                    settings.saved.instructions || "No instructions saved."
+                  }
+                  trailing={`${settings.saved.model} · ${settings.saved.effort ?? "Automatic"}`}
+                />
+              </SettingsGroup>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="primary"
+                disabled={!dirty || !config.modelId || busy}
+                loading={action === "save"}
+                onClick={() => void apply("save")}
+              >
+                Save for next Start
+              </Button>
+              <Button
+                disabled={dirty || busy}
+                loading={action === "start"}
+                onClick={() => void apply("start")}
+              >
+                Start
+              </Button>
+            </div>
+          </div>
+        )}
+        {notice && (
+          <p role="status" className="m-0 text-body-sm text-secondary">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="m-0 text-body-sm text-danger">
+            {error}
+          </p>
         )}
       </LoadingRegion>
     );

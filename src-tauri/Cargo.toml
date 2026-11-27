@@ -27,9 +27,9 @@ tauri-build = { version = "2.7.2", features = [] }
 
 [dependencies]
 # Registry/journal source matches the audited owner-library revision.
-buzz-paired-owner = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "f39fd60ed21517dc542d117a55cf3daa1c740c49" }
-buzz-ws-client = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "f39fd60ed21517dc542d117a55cf3daa1c740c49" }
-buzz-core = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "f39fd60ed21517dc542d117a55cf3daa1c740c49" }
+buzz-paired-owner = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "3b9cf5c39fcc8acdcd210d88daf57c38d2be9221" }
+buzz-ws-client = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "3b9cf5c39fcc8acdcd210d88daf57c38d2be9221" }
+buzz-core = { git = "https://github.com/Shipitrealgood/buzz.git", rev = "3b9cf5c39fcc8acdcd210d88daf57c38d2be9221" }
 nostr_registry = { package = "nostr", version = "0.44", features = ["nip44", "nip98"] }
 anyhow = "1"
 buzz-mesh-compute = { path = "../src/bundled/mesh-compute/compute" }

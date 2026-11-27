@@ -8,14 +8,14 @@ use buzz_core::{
     harness::{AcpAvailabilityStatus, Readiness},
     host_deployment::{
         observation::Models, wire, Action, Authority, Availability, Capability, Command, Deploy,
-        ModelSelection, Status as HostStatus,
+        ModelSelection, Outcome, Status as HostStatus,
     },
     paired_message::{Policy, Scope},
     private_managed_agent::{validate_auth_tag, PrivateIdentity},
 };
 use buzz_paired_owner::deployment::{
-    operation_error_category, ContinueDeploy, Intent, Management, Operation, Reservation,
-    ReservationConfig, ReservationState::*, ReserveAgent,
+    operation_error_category, ContinueDeploy, Intent, LaunchSettings, Management, Operation,
+    Reservation, ReservationConfig, ReservationState::*, ReserveAgent,
 };
 use buzz_paired_owner::{registry::Registry, Device};
 use buzz_ws_client::HeaderMap;
@@ -831,30 +831,43 @@ pub(crate) async fn registered_host_models<R: tauri::Runtime>(
     let read = async {
         let s = Session::capture(&identity, input.owner, input.community).await?;
         let scope = read_scope(&app, &s, &input.host, &input.generation)?;
-        Box::pin(s.with_registry(&fi, async |registry| {
-            // The signed request has a 60-second lifetime. Never extend it in the UI.
-            let expires = now_secs()? + 60;
-            let models = registry
-                .models_for(
-                    &|| s.keys(),
-                    &scope,
-                    &input.runtime_id,
-                    &input.catalog_revision,
-                    input.model_id.as_deref(),
-                )
-                .await?;
-            Ok(HostModelsView {
-                expires_at: expires,
-                models: models.models,
-                readiness: models.readiness,
-                availability: models.availability,
-            })
-        }))
-        .await?
-        .context("Host model discovery unavailable")
+        load_models(
+            &s,
+            &fi,
+            &scope,
+            &input.runtime_id,
+            &input.catalog_revision,
+            input.model_id.as_deref(),
+        )
+        .await
     };
     read.await.map_err(|e| e.to_string())
 }
+async fn load_models(
+    s: &Session<'_>,
+    fi: &FederatedIdentity,
+    scope: &Scope,
+    runtime_id: &str,
+    catalog_revision: &str,
+    model_id: Option<&str>,
+) -> Result<HostModelsView> {
+    Box::pin(s.with_registry(fi, async |registry| {
+        // The signed request has a 60-second lifetime. Never extend it in the UI.
+        let expires = now_secs()? + 60;
+        let models = registry
+            .models_for(&|| s.keys(), scope, runtime_id, catalog_revision, model_id)
+            .await?;
+        Ok(HostModelsView {
+            expires_at: expires,
+            models: models.models,
+            readiness: models.readiness,
+            availability: models.availability,
+        })
+    }))
+    .await?
+    .context("Host model discovery unavailable")
+}
+
 /// Owner-visible launch settings, projected from the same records used at deployment.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -863,6 +876,8 @@ pub(crate) struct HostedSettings {
     pub(super) generation: String,
     pub(super) host_label: Option<String>,
     pub(super) runtime_id: String,
+    pub(super) operation_id: String,
+    pub(super) saved: Option<LaunchSettings>,
     pub(super) model_id: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) instructions: Option<String>,
@@ -882,26 +897,18 @@ pub(super) fn settings_inner(s: &Session<'_>, d: &Device, pubkey: &str) -> Resul
         .operation_id
         .as_deref()
         .context("Missing deployment")?;
-    let intent = d
-        .deployment_intent(&s.community, &keys, id)?
-        .context("Missing deployment")?;
-    let authority = &intent.protected.authority;
-    ensure!(
-        authority.agent == pk
-            && authority.scope == reservation.scope
-            && authority.operation_id == id,
-        "Agent deployment mismatch"
-    );
-    let snapshot = d.restore_materialization(&s.community, &keys, &intent)?;
+    let applied = d.applied_launch_settings(&s.community, &keys, &pk)?;
     let host = d.view(&s.community, &keys, &reservation.scope)?;
     Ok(HostedSettings {
         host: host.scope.host.to_hex(),
         generation: host.scope.generation,
         host_label: host.label,
         runtime_id: reservation.runtime_id,
-        model_id: serde_json::from_value(snapshot["record"]["model"].clone())?,
-        effort: reservation.config.effort,
-        instructions: reservation.config.instructions,
+        operation_id: id.into(),
+        saved: reservation.saved_launch_settings,
+        model_id: Some(applied.model),
+        effort: applied.effort,
+        instructions: applied.instructions,
     })
 }
 
@@ -919,6 +926,223 @@ pub(crate) async fn registered_host_settings<R: tauri::Runtime>(
         &community,
         Some(&pubkey),
         async |s, d| settings_inner(s, d, &pubkey),
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SettingsInput {
+    pub(super) owner: String,
+    pub(super) community: String,
+    pub(super) pubkey: String,
+    pub(super) operation_id: String,
+    pub(super) saved: Option<LaunchSettings>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SaveSettingsInput {
+    #[serde(flatten)]
+    pub(super) viewed: SettingsInput,
+    pub(super) settings: LaunchSettings,
+}
+
+pub(super) fn save_settings_inner(
+    s: &Session<'_>,
+    d: &mut Device,
+    viewed: &SettingsInput,
+    settings: LaunchSettings,
+) -> Result<HostedSettings> {
+    let current = settings_inner(s, d, &viewed.pubkey)?;
+    ensure!(
+        current.operation_id == viewed.operation_id && current.saved == viewed.saved,
+        "Host settings changed. Reopen this agent before saving."
+    );
+    let pk = PublicKey::from_hex(&viewed.pubkey)?;
+    d.save_launch_settings(&s.community, &s.keys()?, &pk, settings)?;
+    settings_inner(s, d, &viewed.pubkey)
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct StartResult {
+    pub(super) settings: HostedSettings,
+    pub(super) applied: bool,
+    pub(super) state: String,
+}
+
+impl OpCtx<'_, '_> {
+    fn start_result(&mut self, id: &str, op: &Operation) -> Result<StartResult> {
+        let applied = op.admitted
+            && op.current
+            && op.state == "applied"
+            && op
+                .body
+                .as_ref()
+                .is_some_and(|b| b.result.outcome == Outcome::Applied);
+        if applied
+            && self
+                .d
+                .deployment_intent(&self.s.community, &self.s.keys()?, id)?
+                .is_some_and(|i| i.phase == 3)
+        {
+            self.d
+                .deployment_advance(&self.s.community, &self.s.keys()?, id, 4)?;
+        }
+        Ok(StartResult {
+            settings: settings_inner(self.s, self.d, &self.pk.to_hex())?,
+            applied,
+            state: if op.admitted && !op.current {
+                "placement changed".into()
+            } else if op.state == "applied" && !applied {
+                "awaiting host confirmation".into()
+            } else {
+                op.state.clone()
+            },
+        })
+    }
+}
+
+pub(super) async fn start_inner(
+    s: &Session<'_>,
+    d: &mut Device,
+    m: &mut Management,
+    viewed: &SettingsInput,
+    discover: impl AsyncFnOnce(&Scope, &str, &str, Option<&str>) -> Result<HostModelsView>,
+) -> Result<StartResult> {
+    let (k, pk) = (s.keys()?, PublicKey::from_hex(&viewed.pubkey)?);
+    let res = d
+        .reservation(&s.community, &k, &pk)?
+        .context("No saved host placement")?;
+    ensure!(res.state == Active, "The agent has no completed host setup");
+    require_active_host(d, s, &res.scope.host.to_hex(), &res.scope.generation)?;
+    let id = res.operation_id.as_deref().context("Missing deployment")?;
+    let prior = d
+        .deployment_intent(&s.community, &k, id)?
+        .context("Missing deployment")?;
+    let authority = &prior.protected.authority;
+    ensure!(
+        authority.agent == pk && authority.scope == res.scope && authority.operation_id == id,
+        "Agent deployment mismatch"
+    );
+    let mut snapshot = d.restore_materialization(&s.community, &k, &prior)?;
+    let is_start = snapshot["existing_start"] == true;
+    let replay = viewed.operation_id != id;
+    ensure!(
+        !replay || (is_start && snapshot["start_from"].as_str() == Some(&viewed.operation_id)),
+        "Host placement changed. Reopen this agent before starting."
+    );
+    let mut ctx = OpCtx { s, d, m, k, pk };
+
+    // Reconcile a retained Start before considering another revision. A lost
+    // reply to the previous click may already have a signed Applied receipt.
+    if is_start && (replay || prior.phase < 4) {
+        let mut op = ctx.read_op(id).await?;
+        if !op.admitted && prior.phase <= 2 && authority.expires_at > now_secs()? {
+            op = ctx.dispatch_poll(&prior).await?;
+            return ctx.start_result(id, &op);
+        }
+        if op.state == "pending" {
+            op = ctx.poll_op(id).await?;
+            return ctx.start_result(id, &op);
+        }
+        if replay
+            || (op.admitted
+                && (!op.current || !matches!(op.state.as_str(), "failed" | "needs-login")))
+        {
+            return ctx.start_result(id, &op);
+        }
+    }
+    ensure!(
+        res.saved_launch_settings == viewed.saved,
+        "Host settings changed. Reopen this agent before starting."
+    );
+    let launch = match res.saved_launch_settings.as_ref() {
+        Some(saved) => saved.clone(),
+        None => ctx.d.applied_launch_settings(&s.community, &ctx.k, &pk)?,
+    };
+    let (status, revision) = ctx.permitted_status(&res, None).await?;
+    let observed = discover(
+        &res.scope,
+        &res.runtime_id,
+        &revision,
+        launch.effort.as_ref().map(|_| launch.model.as_str()),
+    )
+    .await?;
+    let Models::Available { catalog } = observed.models else {
+        bail!("Host models are unavailable. Check the harness and retry.");
+    };
+    ensure!(
+        observed.expires_at > now_secs()?
+            && observed.availability == AcpAvailabilityStatus::Available
+            && observed.readiness.permits_attempt()
+            && catalog.models.iter().any(|m| m.id == launch.model),
+        "The saved model is unavailable. Refresh the host models and save a current selection."
+    );
+    if let Some(effort) = &launch.effort {
+        ensure!(catalog.selected_model.as_ref() == Some(&launch.model)
+          && catalog.thinking_levels.as_ref().is_some_and(|levels| levels.iter().any(|l| &l.value == effort)),
+          "The saved Thinking level is unavailable for this model. Choose Automatic or save a current level.");
+    }
+    let mut command = wire::restore_command(&ctx.k, authority, &prior.protected.ciphertext)?;
+    let Command::Deploy { config, .. } = &mut command else {
+        bail!("Expected a saved deployment")
+    };
+    config.model = ModelSelection::Selected {
+        id: launch.model.clone(),
+    };
+    config.effort = launch.effort.clone();
+    config.system_prompt = launch.instructions;
+    config.catalog_revision = revision;
+    snapshot["record"]["model"] = json!(launch.model);
+    snapshot["record"]["effort"] = json!(launch.effort);
+    snapshot["start_from"] = json!(id);
+    let next = ctx
+        .m
+        .start_existing_deployment(ctx.d, &|| s.keys(), id, &status, command, snapshot)
+        .await?;
+    let op = ctx.dispatch_poll(&next).await?;
+    ctx.start_result(&next.protected.authority.operation_id, &op)
+}
+
+#[tauri::command]
+pub(crate) async fn registered_host_save_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    identity: tauri::State<'_, IdentityHost>,
+    input: SaveSettingsInput,
+) -> Result<HostedSettings, String> {
+    let v = &input.viewed;
+    with_dev(
+        (&app, &identity),
+        &v.owner,
+        &v.community,
+        Some(&v.pubkey),
+        async |s, d| save_settings_inner(s, d, v, input.settings),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn registered_host_start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    identity: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    input: SettingsInput,
+) -> Result<StartResult, String> {
+    with_dev(
+        (&app, &identity),
+        &input.owner,
+        &input.community,
+        Some(&input.pubkey),
+        async |s, d| {
+            with_mgmt(s, &fi, async |m| {
+                start_inner(s, d, m, &input, async |scope, runtime, rev, model| {
+                    load_models(s, &fi, scope, runtime, rev, model).await
+                })
+                .await
+            })
+            .await
+        },
     )
     .await
 }

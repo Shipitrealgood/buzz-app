@@ -165,6 +165,8 @@ fn main() {
             "registered_host_activate",
             "registered_host_models",
             "registered_host_settings",
+            "registered_host_save_settings",
+            "registered_host_start",
             "registered_host_profile",
             "registered_host_remove",
             "relay_upload_begin",

@@ -1361,7 +1361,7 @@ default Huddle voice.
   model's thinking level in the family menu also pins that model.
   Do not assume someone can edit another person's agent.
 - On desktop, **Run on** in **Create agent** shows **This computer** for a local harness or the provider’s name for a cloud harness. Buzz also checks for registered hosts in the current community. If the check fails, you can continue with the selected harness or reopen **Create agent** to try again. Choose a registered host, an installed harness, and a model reported by that harness, then choose **Create agent**. When the host supports Thinking discovery, choose a level reported for that model or leave **Automatic** to use the harness default. If the list expires while you are filling out the form, Create checks your selection again.
-- On the desktop that created a registered-host agent, open **Identity** to see where the agent runs and the harness, model, Thinking and instructions saved for its launch.
+- On the desktop that created a registered-host agent, open **Identity** to edit its model, Thinking, and instructions. **Save for next Start** keeps the selections on this desktop. **Last applied on host** shows the most recently confirmed settings. Once the agent is stopped on its host, choose **Start** to use the saved settings with the same agent and harness.
 - In the agent avatar picker, drag the avatar strip with a mouse or scroll it
   to browse more choices. Click an avatar to select it; keyboard users can Tab
   through the choices and press Enter or Space.

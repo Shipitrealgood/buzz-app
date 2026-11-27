@@ -1114,7 +1114,7 @@ dependencies = [
 [[package]]
 name = "buzz-core"
 version = "0.1.0"
-source = "git+https://github.com/Shipitrealgood/buzz.git?rev=f39fd60ed21517dc542d117a55cf3daa1c740c49#f39fd60ed21517dc542d117a55cf3daa1c740c49"
+source = "git+https://github.com/Shipitrealgood/buzz.git?rev=3b9cf5c39fcc8acdcd210d88daf57c38d2be9221#3b9cf5c39fcc8acdcd210d88daf57c38d2be9221"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1215,7 +1215,7 @@ dependencies = [
 [[package]]
 name = "buzz-paired-owner"
 version = "0.1.0"
-source = "git+https://github.com/Shipitrealgood/buzz.git?rev=f39fd60ed21517dc542d117a55cf3daa1c740c49#f39fd60ed21517dc542d117a55cf3daa1c740c49"
+source = "git+https://github.com/Shipitrealgood/buzz.git?rev=3b9cf5c39fcc8acdcd210d88daf57c38d2be9221#3b9cf5c39fcc8acdcd210d88daf57c38d2be9221"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1257,7 +1257,7 @@ dependencies = [
 [[package]]
 name = "buzz-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Shipitrealgood/buzz.git?rev=f39fd60ed21517dc542d117a55cf3daa1c740c49#f39fd60ed21517dc542d117a55cf3daa1c740c49"
+source = "git+https://github.com/Shipitrealgood/buzz.git?rev=3b9cf5c39fcc8acdcd210d88daf57c38d2be9221#3b9cf5c39fcc8acdcd210d88daf57c38d2be9221"
 dependencies = [
  "buzz-core",
  "nostr 0.44.8",
@@ -1284,7 +1284,7 @@ dependencies = [
 [[package]]
 name = "buzz-ws-client"
 version = "0.1.0"
-source = "git+https://github.com/Shipitrealgood/buzz.git?rev=f39fd60ed21517dc542d117a55cf3daa1c740c49#f39fd60ed21517dc542d117a55cf3daa1c740c49"
+source = "git+https://github.com/Shipitrealgood/buzz.git?rev=3b9cf5c39fcc8acdcd210d88daf57c38d2be9221#3b9cf5c39fcc8acdcd210d88daf57c38d2be9221"
 dependencies = [
  "buzz-core",
  "futures-util",

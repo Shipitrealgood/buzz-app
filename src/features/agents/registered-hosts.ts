@@ -65,11 +65,20 @@ export type RegisteredHostModel = Readonly<{
   description: string | null;
 }>;
 
+type HostedAgent = Readonly<{ pubkey: string; relay: string; owner: string }>;
+export type HostedLaunchSettings = Readonly<{
+  model: string;
+  effort: string | null;
+  instructions: string | null;
+}>;
+
 export type HostedSettings = Readonly<{
   host: string;
   generation: string;
   hostLabel: string | null;
   runtimeId: string;
+  operationId: string;
+  saved: HostedLaunchSettings | null;
   modelId: string | null;
   effort: string | null;
   instructions: string | null;
@@ -144,7 +153,18 @@ export function nativeRegisteredHosts(
     cmd: string,
     extra: Record<string, unknown>,
   ) => run<T>(signal, cmd, (s) => ({ input: defined({ ...s, ...extra }) }));
+  const agentScope = (agent: HostedAgent, scope: RegisteredHostScope) => {
+    if (
+      agent.owner !== scope.owner ||
+      relayOrigin(agent.relay) !== scope.community
+    )
+      throw new Error(
+        "Select this agent’s community and owner to manage its host settings.",
+      );
+    return { ...scope, pubkey: agent.pubkey };
+  };
   return {
+    currentScope,
     recover(signal: AbortSignal): Promise<RegisteredHostDirectory> {
       return run<RegisteredHostDirectory>(
         signal,
@@ -166,19 +186,36 @@ export function nativeRegisteredHosts(
     ): Promise<RegisteredHostStatus> =>
       run(signal, "registered_host_status", (s) => ({ ...s, ...input })),
     settings: (
-      agent: Readonly<{ pubkey: string; relay: string; owner: string }>,
+      agent: HostedAgent,
       signal: AbortSignal,
     ): Promise<HostedSettings> =>
-      run(signal, "registered_host_settings", (scope) => {
-        if (
-          agent.owner !== scope.owner ||
-          relayOrigin(agent.relay) !== scope.community
-        )
-          throw new Error(
-            "Select this agent’s community and owner to view its host settings.",
-          );
-        return { ...scope, pubkey: agent.pubkey };
-      }),
+      run(signal, "registered_host_settings", (s) => agentScope(agent, s)),
+    saveSettings: (
+      agent: HostedAgent,
+      viewed: HostedSettings,
+      settings: HostedLaunchSettings,
+      signal: AbortSignal,
+    ): Promise<HostedSettings> =>
+      run(signal, "registered_host_save_settings", (s) => ({
+        input: {
+          ...agentScope(agent, s),
+          operationId: viewed.operationId,
+          saved: viewed.saved,
+          settings,
+        },
+      })),
+    start: (
+      agent: HostedAgent,
+      viewed: HostedSettings,
+      signal: AbortSignal,
+    ): Promise<{ settings: HostedSettings; applied: boolean; state: string }> =>
+      run(signal, "registered_host_start", (s) => ({
+        input: {
+          ...agentScope(agent, s),
+          operationId: viewed.operationId,
+          saved: viewed.saved,
+        },
+      })),
     models: (
       input: Readonly<{
         host: string;

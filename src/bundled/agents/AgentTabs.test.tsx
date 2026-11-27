@@ -137,6 +137,8 @@ it("reads the current hosted agent's launch settings after Create has cleared th
     host: "a".repeat(64),
     generation: "b".repeat(64),
     hostLabel: "Second host",
+    operationId: "op",
+    saved: null,
     runtimeId: "main/claude",
     modelId: "model-b",
     effort: null,
@@ -161,14 +163,158 @@ it("reads the current hosted agent's launch settings after Create has cleared th
   const view = render(show("1".repeat(64)));
   view.rerender(show("2".repeat(64)));
   expect(await screen.findByText("Second host")).toBeVisible();
-  expect(screen.getByText("model-b")).toBeVisible();
-  expect(screen.getByText("Automatic")).toBeVisible();
-  expect(screen.getByText("Keep answers concise.")).toBeVisible();
+  expect(screen.getByText("model-b · Automatic")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Instructions" })).toHaveValue(
+    "Keep answers concise.",
+  );
   await act(async () =>
     first({ ...saved, hostLabel: "First host", modelId: "old-model" }),
   );
   expect(screen.queryByText("First host")).not.toBeInTheDocument();
   expect(lookup.mock.calls[0]?.[1].aborted).toBe(true);
+});
+
+it("edits the selected host model and its Thinking, saves locally and Starts the same agent with its saved settings", async () => {
+  const { props } = editingFixture(true);
+  const user = userEvent.setup();
+  let scope = { owner: props.agent.owner, community: "https://example.com" };
+  const hosts = nativeRegisteredHosts(() => scope);
+  const initial = {
+    host: "a".repeat(64),
+    generation: "b".repeat(64),
+    hostLabel: "Host",
+    runtimeId: "acp/codex",
+    operationId: "original",
+    saved: null,
+    modelId: "gpt-first",
+    effort: "low",
+    instructions: "Original prompt",
+  };
+  vi.spyOn(hosts, "settings").mockResolvedValue(initial);
+  const expiresAt = Math.floor(Date.now() / 1000) + 120;
+  const status = vi.spyOn(hosts, "status").mockResolvedValue({
+    availability: "current",
+    catalogRevision: "revision",
+    expiresAt,
+    runtimes: [
+      {
+        runtimeId: "acp/codex",
+        harnessId: "codex",
+        availability: "available",
+        configSupported: true,
+        version: null,
+      },
+    ],
+  });
+  const models = vi
+    .spyOn(hosts, "models")
+    .mockImplementation(async ({ modelId }) => ({
+      availability: "available",
+      readiness: "logged-in",
+      expiresAt,
+      models: {
+        state: "available",
+        catalog: {
+          models: ["gpt-first", "gpt-second"].map((id) => ({
+            id,
+            name: id,
+            description: null,
+          })),
+          selectedModel: modelId ?? null,
+          thinkingLevels:
+            modelId === "gpt-first"
+              ? [{ value: "low", name: "LOW" }]
+              : [{ value: "deep", name: "DEEP" }],
+        },
+      },
+    }));
+  const save = vi
+    .spyOn(hosts, "saveSettings")
+    .mockImplementation(async (_, view, saved) => ({ ...view, saved }));
+  const start = vi
+    .spyOn(hosts, "start")
+    .mockRejectedValueOnce(new Error("Reply lost"))
+    .mockImplementation(async (_, view) => {
+      if (!view.saved) throw new Error("Expected pending settings");
+      return {
+        applied: true,
+        state: "applied",
+        settings: {
+          ...view,
+          saved: null,
+          modelId: view.saved.model,
+          effort: view.saved.effort,
+          instructions: view.saved.instructions,
+          operationId: "started",
+        },
+      };
+    });
+  const Identity = createRegisteredHostType(hosts).tabs?.[0]?.component;
+  if (!Identity) throw new Error("Missing host settings tab");
+  const agent = {
+    ...props.agent,
+    place: "hosted" as const,
+    config: EMPTY_HOSTED_CONFIG,
+  };
+  render(<Identity agent={agent} save={vi.fn()} settingsSection="identity" />);
+  await user.click(await screen.findByRole("combobox", { name: "Thinking" }));
+  expect(await screen.findByRole("option", { name: "LOW" })).toBeVisible();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: /Model:/ }));
+  (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "gpt-second" }),
+  );
+  const thinking = screen.getByRole("combobox", { name: "Thinking" });
+  expect(thinking).toHaveTextContent("Automatic");
+  await user.click(thinking);
+  expect(screen.queryByRole("option", { name: "LOW" })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "DEEP" }));
+  await user.click(thinking);
+  await user.click(await screen.findByRole("option", { name: "Automatic" }));
+  const instructions = screen.getByRole("textbox", { name: "Instructions" });
+  await user.clear(instructions);
+  await user.type(instructions, "Updated prompt");
+  const startButton = screen.getByRole("button", { name: "Start" });
+  expect(startButton).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Save for next Start" }));
+  const saved = {
+    model: "gpt-second",
+    effort: null,
+    instructions: "Updated prompt",
+  };
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    agent,
+    initial,
+    saved,
+    expect.any(AbortSignal),
+  );
+  expect(await screen.findByText(/Saved on this desktop/)).toBeVisible();
+  expect(screen.getByText("gpt-first · low")).toBeVisible();
+  expect(models.mock.calls.map(([q]) => q.modelId)).toEqual([
+    undefined,
+    "gpt-first",
+    "gpt-second",
+  ]);
+  expect(status).toHaveBeenCalledOnce();
+  expect(start).not.toHaveBeenCalled();
+  await user.click(startButton);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Reply lost");
+  await user.click(startButton);
+  expect(await screen.findByText("The host confirmed Start.")).toBeVisible();
+  expect(
+    start.mock.calls.map(([target, view]) => [target.pubkey, view]),
+  ).toEqual(Array(2).fill([agent.pubkey, { ...initial, saved }]));
+  expect(screen.queryByText(/Saved on this desktop/)).toBeNull();
+  expect(screen.getByText("gpt-second · Automatic")).toBeVisible();
+  scope = { ...scope, owner: "different-account" };
+  await user.click(startButton);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "account or community changed",
+  );
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("textbox", { name: "Instructions" })).toBeNull();
 });
 
 it.each(["here", "hosted"] as const)(

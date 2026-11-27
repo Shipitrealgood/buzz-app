@@ -2034,6 +2034,9 @@ async function openHostedForm(
   const revision = "aa".repeat(32);
   const hosts = {
     recover: vi.fn(),
+    currentScope: vi.fn(),
+    saveSettings: vi.fn(),
+    start: vi.fn(),
     settings: vi.fn(),
     status: vi.fn(async () => ({
       availability: "current" as const,

@@ -167,6 +167,70 @@ describe("native registered host recovery", () => {
     });
   });
 
+  it.each(["save", "start"])(
+    "fences %s before IPC and across account replacement",
+    async (action) => {
+      let scope = original;
+      const hosts = nativeRegisteredHosts(() => scope);
+      const agent = {
+        owner: original.owner,
+        relay: "wss://example.org",
+        pubkey: "12".repeat(32),
+      };
+      const signal = new AbortController().signal;
+      const viewed = {
+        host: "cd".repeat(32),
+        generation: "ef".repeat(32),
+        hostLabel: null,
+        runtimeId: "acp/codex",
+        modelId: "gpt-first",
+        instructions: null,
+        effort: null,
+        saved: null,
+        operationId: "original",
+      };
+      const settings = {
+        model: "gpt-second",
+        instructions: "Edited",
+        effort: null,
+      };
+      const send = (target: typeof agent) =>
+        action === "start"
+          ? hosts.start(target, viewed, signal)
+          : hosts.saveSettings(target, viewed, settings, signal);
+      await expect(send({ ...agent, owner: "different" })).rejects.toThrow();
+      await expect(
+        send({ ...agent, relay: "wss://other.example.org" }),
+      ).rejects.toThrow();
+      expect(call).not.toHaveBeenCalled();
+      let finish!: (value: unknown) => void;
+      call.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const checked = expect(send(agent)).rejects.toThrow("scope changed");
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        action === "start"
+          ? "registered_host_start"
+          : "registered_host_save_settings",
+        {
+          input: {
+            ...original,
+            pubkey: agent.pubkey,
+            operationId: "original",
+            saved: null,
+            ...(action === "save" ? { settings } : {}),
+          },
+        },
+      );
+      scope = { ...original, owner: "new" };
+      finish({});
+      await checked;
+    },
+  );
+
   it("invokes all 6 host provider commands within the current scope", async () => {
     const host = "cd".repeat(32);
     const generation = "ef".repeat(32);
