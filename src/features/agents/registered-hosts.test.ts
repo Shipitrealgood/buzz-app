@@ -331,6 +331,177 @@ describe("native registered host recovery", () => {
     });
   });
 
+  it("reuses current host choices across views, and expires or refreshes them at the native boundary", async () => {
+    let scope = original;
+    const hosts = nativeRegisteredHosts(() => scope);
+    const signal = new AbortController().signal;
+    const place = { host: "host", generation: "generation" };
+    const query = {
+      ...place,
+      runtimeId: "acp/codex",
+      catalogRevision: "revision",
+    };
+    const expiresAt = Math.floor(Date.now() / 1000) + 45;
+    const status = {
+      availability: "current",
+      catalogRevision: "revision",
+      expiresAt,
+      runtimes: [],
+    };
+    call.mockImplementation(async (command, args) => {
+      if (command === "registered_host_status") return status;
+      const { modelId } = (args as { input: { modelId?: string } }).input;
+      return {
+        expiresAt,
+        availability: "available",
+        readiness: "logged-in",
+        models: {
+          state: "available",
+          catalog: { selectedModel: modelId, models: [], thinkingLevels: [] },
+        },
+      };
+    });
+    const visit = async () => {
+      await hosts.status(place, signal);
+      await hosts.models(query, signal);
+      await hosts.models({ ...query, modelId: "a" }, signal);
+    };
+    await visit();
+    expect(call).toHaveBeenCalledTimes(3);
+    await visit();
+    expect(call).toHaveBeenCalledTimes(3);
+    for (const changed of [
+      { host: "second" },
+      { generation: "repaired" },
+      { runtimeId: "another" },
+      { catalogRevision: "updated" },
+      { modelId: "b" },
+    ])
+      await hosts.models({ ...query, ...changed }, signal);
+    expect(call).toHaveBeenCalledTimes(8);
+
+    await hosts.status(place, signal, true);
+    await visit();
+    expect(call).toHaveBeenCalledTimes(11);
+    scope = { ...original, community: "https://elsewhere.example.org" };
+    await visit();
+    scope = { ...original };
+    await visit();
+    expect(call).toHaveBeenCalledTimes(17);
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt * 1000);
+    try {
+      await visit();
+      await visit();
+      expect(call).toHaveBeenCalledTimes(23);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("shares an unfinished model lookup with a reopened picker and isolates a refresh from its late reply", async () => {
+    const hosts = nativeRegisteredHosts(() => original);
+    const firstView = new AbortController();
+    const signal = new AbortController().signal;
+    const place = { host: "host", generation: "generation" };
+    const query = {
+      ...place,
+      runtimeId: "acp/codex",
+      catalogRevision: "revision",
+      modelId: "a",
+    };
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const result = (level: string) => ({
+      availability: "available",
+      readiness: "logged-in",
+      expiresAt,
+      models: {
+        state: "available",
+        catalog: {
+          selectedModel: "a",
+          models: [],
+          thinkingLevels: [{ value: level, name: level }],
+        },
+      },
+    });
+    let finish!: (value: unknown) => void;
+    call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const first = expect(
+      hosts.models(query, firstView.signal),
+    ).rejects.toThrow();
+    firstView.abort();
+    const reopened = expect(hosts.models(query, signal)).rejects.toThrow();
+    expect(call).toHaveBeenCalledTimes(1);
+    call.mockResolvedValueOnce({
+      availability: "current",
+      catalogRevision: "revision",
+      expiresAt,
+      runtimes: [],
+    });
+    await hosts.status(place, signal, true);
+    call.mockResolvedValueOnce(result("high"));
+    await expect(hosts.models(query, signal)).resolves.toEqual(result("high"));
+    finish(result("low"));
+    await first;
+    await reopened;
+    await expect(hosts.models(query, signal)).resolves.toEqual(result("high"));
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires cached and pending choices when recovery sees that registration was removed", async () => {
+    const adapter = nativeRegisteredHosts(() => original);
+    const signal = new AbortController().signal;
+    const [place] = directory().hosts;
+    if (!place) throw new Error("Missing fixture host");
+    const lifetime = adapter.registrationSignal(place);
+    const query = {
+      host: place.host,
+      generation: place.generation,
+      runtimeId: "acp/codex",
+      catalogRevision: "revision",
+    };
+    const catalog = {
+      availability: "available",
+      readiness: "logged-in",
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+      models: { state: "available", catalog: { models: [] } },
+    };
+    call.mockResolvedValueOnce(catalog);
+    await adapter.models(query, signal);
+    let finish!: (value: unknown) => void;
+    call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const stale = expect(
+      adapter.models({ ...query, modelId: "a" }, signal),
+    ).rejects.toThrow();
+    call.mockResolvedValueOnce({
+      ...directory(),
+      registry: "unavailable",
+      hosts: [],
+    });
+    await adapter.recover(signal);
+    expect(lifetime.aborted).toBe(false);
+    call.mockResolvedValueOnce({
+      ...directory(),
+      hosts: [{ ...place, registration: "unpaired" }],
+    });
+    await adapter.recover(signal);
+    expect(lifetime.aborted).toBe(true);
+    finish(catalog);
+    await stale;
+    call.mockRejectedValueOnce(new Error("Registration is no longer active"));
+    await expect(adapter.models(query, signal)).rejects.toThrow("Registration");
+  });
+
   it("fences a late model reply across account replacement", async () => {
     let scope: RegisteredHostScope | undefined = original;
     let resolve!: (value: unknown) => void;

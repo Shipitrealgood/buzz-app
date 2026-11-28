@@ -101,6 +101,24 @@ export type RegisteredHostModels = Readonly<{
     | { state: "unavailable"; reason: string };
 }>;
 
+type HostPlacement = Readonly<{ host: string; generation: string }>;
+type ModelQuery = HostPlacement &
+  Readonly<{
+    runtimeId: string;
+    catalogRevision: string;
+    modelId?: string;
+  }>;
+
+type ChoiceRead<T> = { value?: T; pending?: Promise<T> };
+
+function fresh(value?: { expiresAt: number }) {
+  return (
+    value &&
+    Number.isFinite(value.expiresAt) &&
+    value.expiresAt * 1000 > Date.now()
+  );
+}
+
 async function scopedInvoke<T>(
   currentScope: () => RegisteredHostScope | undefined,
   signal: AbortSignal,
@@ -163,28 +181,123 @@ export function nativeRegisteredHosts(
       );
     return { ...scope, pubkey: agent.pubkey };
   };
+  // Only discovery is reusable. Native settings reads and every write retain
+  // their normal session, registration and reservation checks.
+  type Choices = {
+    registration: AbortController;
+    lifetime: AbortController;
+    status: ChoiceRead<RegisteredHostStatus>;
+    models: Map<string, ChoiceRead<RegisteredHostModels>>;
+  };
+  async function readChoice<T extends { expiresAt: number }>(
+    slot: ChoiceRead<T>,
+    signal: AbortSignal,
+    load: () => Promise<T>,
+    usable: (value: T) => boolean,
+  ): Promise<T> {
+    signal.throwIfAborted();
+    const scope = currentScope();
+    if (slot.value && fresh(slot.value)) return slot.value;
+    if (!slot.pending) {
+      // Tauri invokes cannot be cancelled. A second view can join the same
+      // native read after the first view closes. Each checks its own signal.
+      slot.pending = load()
+        .then((value) => {
+          if (fresh(value) && usable(value)) slot.value = value;
+          return value;
+        })
+        .finally(() => {
+          delete slot.pending;
+        });
+    }
+    const result = await slot.pending;
+    signal.throwIfAborted();
+    if (currentScope() !== scope)
+      throw new Error("Registered host recovery scope changed");
+    return result;
+  }
+  const sessions = new WeakMap<RegisteredHostScope, Map<string, Choices>>();
+  function choices(placement: HostPlacement, refresh = false) {
+    const session = currentScope();
+    if (!session) throw new Error("Select a community and identity first");
+    let hosts = sessions.get(session);
+    if (!hosts) {
+      hosts = new Map();
+      sessions.set(session, hosts);
+    }
+    const key = JSON.stringify([placement.host, placement.generation]);
+    let entry = hosts.get(key);
+    if (!entry || refresh) {
+      // Refresh also retires the results of pending IPC in other pickers.
+      entry?.lifetime.abort();
+      entry = {
+        registration: entry?.registration ?? new AbortController(),
+        lifetime: new AbortController(),
+        status: {},
+        models: new Map(),
+      };
+      hosts.set(key, entry);
+    }
+    return entry;
+  }
   return {
     currentScope,
+    registrationSignal: (input: HostPlacement) =>
+      choices(input).registration.signal,
     recover(signal: AbortSignal): Promise<RegisteredHostDirectory> {
       return run<RegisteredHostDirectory>(
         signal,
         "registered_host_recover",
         ({ owner, community }) => ({ owner, community }),
-        (r, { owner, community }) => {
+        (r, scope) => {
+          const { owner, community } = scope;
           if (
             r.owner !== owner ||
             r.community !== community ||
             r.hosts.some((h) => h.owner !== owner || h.community !== community)
           )
             throw new Error("Registered host recovery returned another scope");
+          const cached = sessions.get(scope);
+          if (!cached) return;
+          const registrations = new Map(
+            r.hosts.map((h) => [
+              JSON.stringify([h.host, h.generation]),
+              h.registration,
+            ]),
+          );
+          for (const [key, entry] of cached) {
+            const state = registrations.get(key);
+            if (
+              state === "registered" ||
+              (!state && r.registry !== "available")
+            )
+              continue;
+            entry.registration.abort();
+            entry.lifetime.abort();
+            cached.delete(key);
+          }
         },
       );
     },
-    status: (
-      input: Readonly<{ host: string; generation: string }>,
+    async status(
+      input: HostPlacement,
       signal: AbortSignal,
-    ): Promise<RegisteredHostStatus> =>
-      run(signal, "registered_host_status", (s) => ({ ...s, ...input })),
+      refresh = false,
+    ): Promise<RegisteredHostStatus> {
+      signal.throwIfAborted();
+      const entry = choices(input, refresh);
+      return readChoice(
+        entry.status,
+        signal,
+        () =>
+          run<RegisteredHostStatus>(
+            entry.lifetime.signal,
+            "registered_host_status",
+            (s) => ({ ...s, ...input }),
+          ),
+        (result) => result.availability === "current",
+      );
+    },
     settings: (
       agent: HostedAgent,
       signal: AbortSignal,
@@ -216,17 +329,44 @@ export function nativeRegisteredHosts(
           saved: viewed.saved,
         },
       })),
-    models: (
-      input: Readonly<{
-        host: string;
-        generation: string;
-        runtimeId: string;
-        catalogRevision: string;
-        modelId?: string;
-      }>,
+    async models(
+      input: ModelQuery,
       signal: AbortSignal,
-    ): Promise<RegisteredHostModels> =>
-      inputRun(signal, "registered_host_models", input),
+      refresh = false,
+    ): Promise<RegisteredHostModels> {
+      signal.throwIfAborted();
+      const entry = choices(input);
+      const key = JSON.stringify([
+        input.runtimeId,
+        input.catalogRevision,
+        input.modelId ?? null,
+      ]);
+      for (const [query, result] of entry.models) {
+        if (!result.pending && !fresh(result.value)) entry.models.delete(query);
+      }
+      let slot = entry.models.get(key);
+      if (!slot || (refresh && !slot.pending)) {
+        slot = {};
+        entry.models.set(key, slot);
+      }
+      return readChoice(
+        slot,
+        signal,
+        () =>
+          inputRun<RegisteredHostModels>(
+            entry.lifetime.signal,
+            "registered_host_models",
+            input,
+          ),
+        (result) =>
+          result.availability === "available" &&
+          (result.readiness === "logged-in" ||
+            result.readiness === "not-applicable") &&
+          result.models.state === "available" &&
+          (!input.modelId ||
+            result.models.catalog.selectedModel === input.modelId),
+      );
+    },
     async provision(
       input: Readonly<{
         host: string;

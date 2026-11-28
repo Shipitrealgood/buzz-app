@@ -178,13 +178,14 @@ if that desktop app is up and running.
 - On desktop, **Run on** shows **This computer** for a local harness or the
   cloud provider’s name. To create on a registered host in this community,
   choose the host, an installed harness and one of its models. If the host
-  reports Thinking levels for that model, choose one or leave **Automatic**
+  reports Thinking levels, open the model’s submenu to choose one or use **Automatic**
   for the harness default. Create rechecks expired choices. If the host
   lookup fails, continue with the selected harness or reopen Create to retry.
 - On the desktop that created a registered-host agent, open **Identity** to
   edit its model, Thinking and instructions. **Save for next Start** keeps the
   changes on this desktop. **Last applied on host** shows the last confirmed
-  settings. Once the agent is stopped, choose **Start** to apply the saved
+  settings while changes are pending. Once the agent is stopped, expand
+  **Start a stopped agent** and choose **Start** to apply the saved
   settings to the same agent and harness.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.

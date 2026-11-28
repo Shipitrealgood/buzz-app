@@ -17,7 +17,6 @@ import type {
   HostedSettings,
   HostedLaunchSettings,
   RegisteredHostModels,
-  RegisteredHostScope,
   RegisteredHostRuntime,
   RegisteredHostStatus,
   nativeRegisteredHosts,
@@ -96,79 +95,13 @@ function thinkingLevels(
   if (
     !obs ||
     readinessMessage(obs) ||
+    !Number.isFinite(obs.expiresAt) ||
     obs.expiresAt * 1000 <= Date.now() ||
     obs.models.state !== "available" ||
     obs.models.catalog.selectedModel !== modelId
   )
     return [];
   return obs.models.catalog.thinkingLevels ?? [];
-}
-
-/** Model-specific host picker for agent settings. Automatic sends no override. */
-function HostedThinking({
-  hosts,
-  scope,
-  config,
-  revision,
-  disabled,
-  onChange,
-}: {
-  hosts: RegisteredHostsClient;
-  scope: RegisteredHostScope | undefined;
-  config: HostedAgentConfig;
-  revision: string;
-  disabled: boolean;
-  onChange: (effort: string, validUntil: number) => void;
-}) {
-  const { host, generation, runtimeId, modelId, effort } = config;
-  const [detail, setDetail] = useState<RegisteredHostModels>();
-  useEffect(() => {
-    if (hosts.currentScope() !== scope) return;
-    const ctrl = new AbortController();
-    void hosts
-      .models(
-        { host, generation, runtimeId, catalogRevision: revision, modelId },
-        ctrl.signal,
-      )
-      .then(
-        (result) => {
-          if (!ctrl.signal.aborted) setDetail(result);
-        },
-        () => {
-          /* The optional lookup can fail while Automatic remains usable. */
-        },
-      );
-    return () => ctrl.abort();
-  }, [hosts, scope, host, generation, runtimeId, revision, modelId]);
-  const levels = thinkingLevels(detail, modelId);
-  return (
-    <PreferenceRow
-      title="Thinking"
-      trailing={
-        <Select
-          label="Thinking"
-          variant="compact"
-          align="end"
-          value={effort ?? ""}
-          valueLabel={effort ? undefined : "Automatic"}
-          valueSuffix={effort ? undefined : " · Default"}
-          disabled={disabled || (!levels.length && !effort)}
-          groups={[
-            {
-              label: "",
-              options: [
-                { value: "", label: "Automatic" },
-                ...levels.map((l) => ({ value: l.value, label: l.name })),
-              ],
-            },
-          ]}
-          onValueChange={(value) =>
-            onChange(value, value && detail ? detail.expiresAt : Infinity)
-          }
-        />
-      }
-    />
-  );
 }
 
 export function createRegisteredHostType(
@@ -178,7 +111,10 @@ export function createRegisteredHostType(
     const cfg = value as HostedAgentConfig | undefined;
     if (!cfg?.modelId || !cfg.catalogRevision || !cfg.modelsExpireAt)
       throw new Error("Choose a model on the host before creating the agent.");
-    if (cfg.modelsExpireAt * 1000 <= Date.now()) {
+    if (
+      !Number.isFinite(cfg.modelsExpireAt) ||
+      cfg.modelsExpireAt * 1000 <= Date.now()
+    ) {
       const { host, generation, runtimeId, catalogRevision } = cfg;
       const result = await hosts.models(
         {
@@ -189,10 +125,12 @@ export function createRegisteredHostType(
           ...(cfg.effort ? { modelId: cfg.modelId } : {}),
         },
         signal,
+        true,
       );
       const problem = readinessMessage(result);
       if (problem) throw new Error(problem);
       if (
+        !Number.isFinite(result.expiresAt) ||
         result.expiresAt * 1000 <= Date.now() ||
         result.models.state !== "available" ||
         !result.models.catalog.models.some((m) => m.id === cfg.modelId)
@@ -229,16 +167,43 @@ export function createRegisteredHostType(
     const [status, setStatus] = useState<RegisteredHostStatus>();
     const [observation, setObservation] = useState<RegisteredHostModels>();
     const [error, setError] = useState("");
+    const refresh = useRef(false);
+    const [inspecting, setInspecting] = useState(!fixedRuntime);
+    const [revoked, setRevoked] = useState(false);
+    useEffect(() => {
+      if (!scope || hosts.currentScope() !== scope) return;
+      const signal = hosts.registrationSignal({
+        host: cfg.host,
+        generation: cfg.generation,
+      });
+      const retire = () => setRevoked(true);
+      signal.addEventListener("abort", retire);
+      return () => signal.removeEventListener("abort", retire);
+    }, [scope, cfg.host, cfg.generation]);
     const [clock, setClock] = useState(Date.now);
     useEffect(() => {
-      if (status || error || hosts.currentScope() !== scope) return;
+      if (
+        !inspecting ||
+        revoked ||
+        status ||
+        error ||
+        hosts.currentScope() !== scope
+      )
+        return;
       const ctrl = new AbortController();
       if (cfg.host && cfg.generation) {
         void hosts
-          .status({ host: cfg.host, generation: cfg.generation }, ctrl.signal)
+          .status(
+            { host: cfg.host, generation: cfg.generation },
+            ctrl.signal,
+            refresh.current,
+          )
           .then(
             (result) => {
-              if (!ctrl.signal.aborted) setStatus(result);
+              if (!ctrl.signal.aborted) {
+                refresh.current = false;
+                setStatus(result);
+              }
             },
             (reason) => {
               if (!ctrl.signal.aborted)
@@ -247,7 +212,7 @@ export function createRegisteredHostType(
           );
       }
       return () => ctrl.abort();
-    }, [scope, cfg.host, cfg.generation, status, error]);
+    }, [scope, cfg.host, cfg.generation, status, error, inspecting, revoked]);
 
     const runtime = status?.runtimes.find((r) => r.runtimeId === cfg.runtimeId);
     const revision =
@@ -306,6 +271,7 @@ export function createRegisteredHostType(
     );
     const readiness = readinessMessage(observation);
     const models =
+      !revoked &&
       revision &&
       !error &&
       !readiness &&
@@ -316,21 +282,50 @@ export function createRegisteredHostType(
     const supportsThinking =
       observation?.models.state === "available" &&
       observation.models.catalog.thinkingLevels !== undefined;
+    const effortLabel = cfg.effort
+      ? cfg.effort.charAt(0).toUpperCase() + cfg.effort.slice(1)
+      : "Automatic";
+    function chooseModel(modelId: string, effort = "", detailExpiry?: number) {
+      if (revoked || hosts.currentScope() !== scope || !revision) return;
+      const validUntil = Math.min(expiresAt, detailExpiry ?? Infinity);
+      if (!Number.isFinite(validUntil) || validUntil * 1000 <= Date.now()) {
+        setError("Host choices expired. Refresh to load current models.");
+        return;
+      }
+      onChange({
+        ...cfg,
+        modelId,
+        effort,
+        catalogRevision: revision,
+        modelsExpireAt: validUntil,
+      });
+    }
+
     const note =
+      (revoked && "This host is no longer registered.") ||
       error ||
       (expired
         ? chosenModel
           ? ""
           : "Host information expired. Refresh to load current models."
         : !status
-          ? "Loading host harnesses…"
+          ? inspecting
+            ? "Loading host harnesses…"
+            : ""
           : status.availability !== "current"
             ? `Host status is ${status.availability}.`
             : !status.runtimes.length
               ? "No harnesses were reported on this host."
               : revision && !observation
                 ? "Loading host models…"
-                : readiness);
+                : fixedRuntime && !revision
+                  ? "This harness is unavailable on the host."
+                  : readiness);
+    const awaitingChoices =
+      fixedRuntime &&
+      !revoked &&
+      !error &&
+      (!status || (revision && !observation));
     useLayoutEffect(() => {
       onReadyChange?.(Boolean(chosenModel));
     }, [onReadyChange, chosenModel]);
@@ -400,49 +395,69 @@ export function createRegisteredHostType(
                     ? cfg.modelId
                     : "Choose a model"),
               }}
+              onOpen={() => setInspecting(true)}
+              menuMessage={awaitingChoices ? "Loading host models…" : undefined}
+              effort={cfg.effort}
+              effortLabel={
+                supportsThinking || cfg.effort || (fixedRuntime && !observation)
+                  ? `Thinking: ${effortLabel}`
+                  : undefined
+              }
               models={models.map((m) => ({
                 id: m.id,
                 label: m.name ?? m.id,
                 ...(m.description ? { description: m.description } : {}),
+                ...(supportsThinking &&
+                  revision && {
+                    automaticEffort: true,
+                    effortScope: JSON.stringify([
+                      cfg.host,
+                      cfg.generation,
+                      cfg.runtimeId,
+                      revision,
+                      observation?.expiresAt,
+                    ]),
+                    loadEfforts: async (signal: AbortSignal) => {
+                      if (hosts.currentScope() !== scope)
+                        throw new Error(scopeChanged);
+                      const detail = await hosts.models(
+                        {
+                          host: cfg.host,
+                          generation: cfg.generation,
+                          runtimeId: cfg.runtimeId,
+                          catalogRevision: revision,
+                          modelId: m.id,
+                        },
+                        signal,
+                      );
+                      const problem = readinessMessage(detail);
+                      if (problem) throw new Error(problem);
+                      return [
+                        {
+                          id: "",
+                          label: "Automatic",
+                          expiresAt: detail.expiresAt,
+                        },
+                        ...thinkingLevels(detail, m.id).map((level) => ({
+                          id: level.value,
+                          label: level.name,
+                          expiresAt: detail.expiresAt,
+                        })),
+                      ];
+                    },
+                  }),
               }))}
-              disabled={disabled || expired || !models.length}
-              onChange={(modelId) => {
-                if (revision)
-                  onChange({
-                    ...cfg,
-                    effort: "",
-                    modelId,
-                    catalogRevision: revision,
-                    modelsExpireAt: expiresAt,
-                  });
-              }}
-            />
-          )}
-          {chosenModel && (supportsThinking || cfg.effort) && revision && (
-            <HostedThinking
-              key={JSON.stringify([
-                cfg.host,
-                cfg.generation,
-                cfg.runtimeId,
-                revision,
-                chosenModel.id,
-              ])}
-              hosts={hosts}
-              scope={scope}
-              config={cfg}
-              revision={revision}
-              disabled={disabled || expired}
-              onChange={(effort, validUntil) =>
-                onChange({
-                  ...cfg,
-                  effort,
-                  modelsExpireAt: Math.min(expiresAt, validUntil),
-                })
+              disabled={
+                disabled || expired || (!awaitingChoices && !models.length)
+              }
+              onChange={chooseModel}
+              onEffortChange={(model, effort, detailExpiry) =>
+                chooseModel(model, effort, effort ? detailExpiry : undefined)
               }
             />
           )}
         </SettingsGroup>
-        {note && (
+        {note && !awaitingChoices && (
           <p
             role={error ? "alert" : "status"}
             className={`m-0 text-body-sm ${error ? "text-danger" : "text-secondary"}`}
@@ -450,24 +465,26 @@ export function createRegisteredHostType(
             {note}
           </p>
         )}
-        {(error ||
-          expired ||
-          (status && note && (!revision || observation))) && (
-          <div>
-            <Button
-              disabled={disabled}
-              onClick={() => {
-                setStatus(undefined);
-                setObservation(undefined);
-                if (!fixedRuntime)
-                  onChange({ ...cfg, modelId: "", effort: "" });
-                setError("");
-              }}
-            >
-              Refresh
-            </Button>
-          </div>
-        )}
+        {!revoked &&
+          (error ||
+            expired ||
+            (status && note && (!revision || observation))) && (
+            <div>
+              <Button
+                disabled={disabled}
+                onClick={() => {
+                  refresh.current = true;
+                  setStatus(undefined);
+                  setObservation(undefined);
+                  if (!fixedRuntime)
+                    onChange({ ...cfg, modelId: "", effort: "" });
+                  setError("");
+                }}
+              >
+                Refresh
+              </Button>
+            </div>
+          )}
       </div>
     );
   }
@@ -479,6 +496,7 @@ export function createRegisteredHostType(
     const [edit, setEdit] = useState<HostedAgentConfig>();
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    const [showStart, setShowStart] = useState(false);
     const [action, setAction] = useState<"save" | "start">();
     const active = useRef<AbortController | null>(null);
 
@@ -555,8 +573,10 @@ export function createRegisteredHostType(
           if (!ctrl.signal.aborted) {
             setSettings(result.settings);
             setEdit(undefined);
-            if (result.applied) setNotice("The host confirmed Start.");
-            else
+            if (result.applied) {
+              setShowStart(false);
+              setNotice("The host confirmed Start.");
+            } else
               setError(
                 `Start was not confirmed (${result.state}). Check that the agent is stopped on the host, then retry.`,
               );
@@ -606,41 +626,51 @@ export function createRegisteredHostType(
               disabled={busy}
               onChange={(instructions) => setEdit({ ...config, instructions })}
             />
-            <SettingsGroup>
-              <PreferenceRow
-                title="Last applied on host"
-                subtitle={settings.instructions || "No instructions saved."}
-                trailing={`${settings.modelId ?? "Harness default"} · ${settings.effort ?? "Automatic"}`}
-              />
-            </SettingsGroup>
             {settings.saved && (
-              <SettingsGroup>
-                <PreferenceRow
-                  title="Saved on this desktop for the next Start"
-                  subtitle={
-                    settings.saved.instructions || "No instructions saved."
-                  }
-                  trailing={`${settings.saved.model} · ${settings.saved.effort ?? "Automatic"}`}
-                />
-              </SettingsGroup>
+              <details>
+                <summary className="cursor-pointer text-body-sm text-secondary">
+                  Saved for next Start
+                </summary>
+                <SettingsGroup>
+                  <PreferenceRow
+                    title="Last applied on host"
+                    subtitle={settings.instructions || "No instructions saved."}
+                    trailing={`${settings.modelId ?? "Harness default"} · ${settings.effort ?? "Automatic"}`}
+                  />
+                </SettingsGroup>
+              </details>
             )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="primary"
-                disabled={!dirty || !config.modelId || busy}
-                loading={action === "save"}
-                onClick={() => void apply("save")}
-              >
-                Save for next Start
-              </Button>
-              <Button
-                disabled={dirty || busy}
-                loading={action === "start"}
-                onClick={() => void apply("start")}
-              >
-                Start
-              </Button>
-            </div>
+            {(dirty || action === "save") && (
+              <div>
+                <Button
+                  variant="primary"
+                  disabled={!dirty || !config.modelId || busy}
+                  loading={action === "save"}
+                  onClick={() => void apply("save")}
+                >
+                  Save for next Start
+                </Button>
+              </div>
+            )}
+            <details
+              open={showStart}
+              onToggle={(event) => setShowStart(event.currentTarget.open)}
+            >
+              <summary className="cursor-pointer text-body-sm text-secondary">
+                Start a stopped agent
+              </summary>
+              {showStart && (
+                <div className="mt-2">
+                  <Button
+                    disabled={dirty || busy}
+                    loading={action === "start"}
+                    onClick={() => void apply("start")}
+                  >
+                    Start
+                  </Button>
+                </div>
+              )}
+            </details>
           </div>
         )}
         {notice && (

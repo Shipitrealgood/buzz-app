@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { modelLogo, type ModelChoice } from "./ModelPicker";
 import {
   CaretDownIcon,
@@ -88,6 +88,8 @@ export function ModelFamilyMenu({
   onEffortChange,
   compact = false,
   onConfigure,
+  onOpen,
+  menuMessage,
   models,
   selected,
   defaultChoice,
@@ -106,9 +108,13 @@ export function ModelFamilyMenu({
   label: string;
   effort?: string | undefined;
   effortLabel?: string | undefined;
-  onEffortChange?: ((model: string, effort: string) => void) | undefined;
+  onEffortChange?:
+    | ((model: string, effort: string, expiresAt?: number) => void)
+    | undefined;
   compact?: boolean;
   onConfigure?: (() => void) | undefined;
+  onOpen?: () => void;
+  menuMessage?: string | undefined;
   models: readonly ModelChoice[];
   selected: ModelChoice;
   defaultChoice?: ModelChoice | undefined;
@@ -171,7 +177,11 @@ export function ModelFamilyMenu({
     );
   };
   const menu = (
-    <MenuRoot>
+    <MenuRoot
+      onOpenChange={(open) => {
+        if (open) onOpen?.();
+      }}
+    >
       <MenuTrigger
         disabled={disabled || loading}
         render={(props) => (
@@ -221,6 +231,7 @@ export function ModelFamilyMenu({
         )}
       />
       <MenuPopup aria-label={label} align={align}>
+        {menuMessage && <MenuItem disabled>{menuMessage}</MenuItem>}
         {defaultChoice && (
           <MenuRadioGroup
             value={inherited ? "" : selected.id}
@@ -350,21 +361,44 @@ function EffortMenu({
   mark: boolean;
   selected: boolean;
   effort: string;
-  onChange(model: string, effort: string): void;
+  onChange(model: string, effort: string, expiresAt?: number): void;
 }) {
   const [levels, setLevels] = useState(model.efforts);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   return (
     <MenuSubmenu
       onOpenChange={(open) => {
-        if (!open || levels || loading || !model.loadEfforts) return;
+        pending.current?.abort();
+        if (!open || !model.loadEfforts) return;
+        if (
+          levels?.every(
+            (level) =>
+              level.expiresAt === undefined ||
+              level.expiresAt * 1000 > Date.now(),
+          )
+        )
+          return;
+        const ctrl = new AbortController();
+        pending.current = ctrl;
         setLoading(true);
+        setLevels(undefined);
         setError("");
         void model
-          .loadEfforts()
-          .then(setLevels, (reason) => setError(String(reason)))
-          .finally(() => setLoading(false));
+          .loadEfforts(ctrl.signal)
+          .then(
+            (result) => {
+              if (!ctrl.signal.aborted) setLevels(result);
+            },
+            (reason) => {
+              if (!ctrl.signal.aborted) setError(String(reason));
+            },
+          )
+          .finally(() => {
+            if (!ctrl.signal.aborted) setLoading(false);
+          });
       }}
     >
       <MenuSubmenuTrigger role="menuitemradio" aria-checked={selected}>
@@ -375,13 +409,22 @@ function EffortMenu({
       <MenuSubmenuPopup aria-label={`${model.label} thinking effort`}>
         {loading && <MenuItem disabled>Loading thinking levels…</MenuItem>}
         {error && <MenuItem disabled>Could not load thinking levels</MenuItem>}
-        {(!levels?.length || error) && (
+        {!levels?.length && !model.automaticEffort && (
           <MenuItem onClick={() => onChange(model.id, "")}>Use model</MenuItem>
         )}
         <MenuRadioGroup
           value={selected ? effort : null}
-          onValueChange={(level) => onChange(model.id, level)}
+          onValueChange={(id) => {
+            const expiry = levels?.find((level) => level.id === id)?.expiresAt;
+            if (expiry === undefined) onChange(model.id, id);
+            else onChange(model.id, id, expiry);
+          }}
         >
+          {!levels?.length && model.automaticEffort && (
+            <MenuRadioItem value="" closeOnClick>
+              Automatic
+            </MenuRadioItem>
+          )}
           {(levels ?? []).map((level) => (
             <MenuRadioItem key={level.id} value={level.id} closeOnClick>
               {level.label}

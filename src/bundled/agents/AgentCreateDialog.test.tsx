@@ -2039,6 +2039,7 @@ async function openHostedForm(
   const hosts = {
     recover: vi.fn(),
     currentScope: vi.fn(),
+    registrationSignal: vi.fn(),
     saveSettings: vi.fn(),
     start: vi.fn(),
     settings: vi.fn(),
@@ -2315,23 +2316,23 @@ it("looks up Thinking only for the chosen host model and sends the chosen level 
       },
     };
   });
-  const pick = async (id: string) => {
+  const openThinking = async (id: string) => {
     await user.click(screen.getByRole("button", { name: /Model:/i }));
     (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
     await user.keyboard("{ArrowRight}");
-    await user.click(await screen.findByRole("menuitemradio", { name: id }));
+    (await screen.findByRole("menuitemradio", { name: id })).focus();
+    await user.keyboard("{ArrowRight}");
   };
   await select("Harness", "Codex");
   expect(hosts.models).toHaveBeenCalledTimes(1);
-  await pick("gpt-first");
-  await select("Thinking", "LOW");
-  await pick("gpt-second");
-  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
-    "Automatic",
+  await openThinking("gpt-first");
+  await user.click(await screen.findByRole("menuitemradio", { name: "LOW" }));
+  expect(screen.getByRole("button", { name: /Model:/ })).toHaveTextContent(
+    "Thinking: Low",
   );
-  await user.click(screen.getByRole("combobox", { name: "Thinking" }));
-  expect(screen.queryByRole("option", { name: "LOW" })).not.toBeInTheDocument();
-  await user.click(await screen.findByRole("option", { name: "DEEP" }));
+  await openThinking("gpt-second");
+  expect(screen.queryByRole("menuitemradio", { name: "LOW" })).toBeNull();
+  await user.click(await screen.findByRole("menuitemradio", { name: "DEEP" }));
   agents.create.mockImplementation(async (input: NewAgent) => {
     await remote.provision({
       ...input,
@@ -2369,18 +2370,65 @@ it("creates with Automatic when the optional Thinking lookup fails", async () =>
   await user.click(screen.getByRole("button", { name: /Model:/i }));
   (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
   await user.keyboard("{ArrowRight}");
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "gpt-current" }),
-  );
+  (await screen.findByRole("menuitemradio", { name: "gpt-current" })).focus();
+  await user.keyboard("{ArrowRight}");
   expect(
-    await screen.findByRole("combobox", { name: "Thinking" }),
-  ).toHaveTextContent("Automatic");
+    await screen.findByText("Could not load thinking levels"),
+  ).toBeVisible();
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "Automatic" }),
+  );
+  expect(screen.getByRole("button", { name: /Model:/ })).toHaveTextContent(
+    "Thinking: Automatic",
+  );
   await user.click(createButton());
   expect(agents.create).toHaveBeenCalledWith(
     expect.objectContaining({
       config: expect.objectContaining({ modelId: "gpt-current", effort: "" }),
     }),
   );
+});
+
+it("requires a fresh Thinking choice if its submenu stayed open past the model-specific expiry", async () => {
+  const { hosts, select, agents, user } = await hostedForm();
+  const expiresAt = Math.floor(Date.now() / 1000) + 30;
+  hosts.models.mockImplementation(async ({ modelId }) => {
+    const listing = hostModels(
+      "gpt-current",
+      modelId ? expiresAt : expiresAt + 30,
+    );
+    return {
+      ...listing,
+      models: {
+        ...listing.models,
+        catalog: {
+          ...listing.models.catalog,
+          selectedModel: modelId,
+          thinkingLevels: modelId ? [{ value: "high", name: "High" }] : [],
+        },
+      },
+    };
+  });
+  await select("Harness", "Codex");
+  await user.click(screen.getByRole("button", { name: /Model:/ }));
+  (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
+  await user.keyboard("{ArrowRight}");
+  (await screen.findByRole("menuitemradio", { name: "gpt-current" })).focus();
+  await user.keyboard("{ArrowRight}");
+  const high = await screen.findByRole("menuitemradio", { name: "High" });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt * 1000);
+  try {
+    await user.click(high);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/expired/);
+    expect(createButton()).toBeDisabled();
+    expect(agents.create).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Model:/ })).toBeEnabled(),
+    );
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("drops discovery after switching back to local or closing the draft, without creating an agent", async () => {
