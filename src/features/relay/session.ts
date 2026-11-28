@@ -1633,6 +1633,7 @@ export function createRelaySession(
   };
   const catchups = new Map<string, Catchup>();
   let liveGeneration = 0;
+  let liveConnection = new AbortController();
   /** Suspended-preview metadata rechecks in flight. */
   let previewChecks = 0;
   type LiveView = LiveSnapshot &
@@ -3017,6 +3018,7 @@ export function createRelaySession(
       const bounded = AbortSignal.any([
         signal,
         lifetime.signal,
+        liveConnection.signal,
         AbortSignal.timeout(15_000),
       ]);
       bounded.throwIfAborted();
@@ -3058,6 +3060,7 @@ export function createRelaySession(
       };
       check();
       const event = await writer.sign(template, bounded);
+      bounded.throwIfAborted();
       if (event.pubkey !== transport?.viewer)
         throw new Error("The active signing identity changed.");
       const checkMention = await prepareMentionPublication(event, bounded);
@@ -4339,6 +4342,8 @@ export function createRelaySession(
         liveSnapshot.status === "connected"
       ) {
         liveGeneration++;
+        liveConnection.abort();
+        liveConnection = new AbortController();
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
         retryAttended();

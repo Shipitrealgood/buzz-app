@@ -12,6 +12,7 @@ import { bytesToHex } from "nostr-tools/utils";
 import { PublishRejected } from "./outbox";
 import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import type { RelayWriter } from "./transport";
+import type { LiveCallbacks } from "./live";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const namingDirectory: IdentityNames = {
@@ -61,6 +62,7 @@ function setup(
     }) => Promise<RelayEvent[]>;
     /** Label identities as the app does, telling namesakes apart. */
     names?: boolean;
+    live?: boolean;
   } = {},
 ) {
   const viewer = keypair(),
@@ -112,6 +114,10 @@ function setup(
         );
   });
   const publish = vi.fn<RelayWriter["publish"]>(async () => {});
+  const sign = vi.fn<RelayWriter["sign"]>(async (template) =>
+    signed(viewer, template),
+  );
+  let socket: LiveCallbacks | undefined;
   const openDirectMessage = vi.fn(async () => id);
   const owner = createRelaySession(
     {
@@ -120,11 +126,17 @@ function setup(
       media: () => undefined,
       query,
       openDirectMessage,
+      ...(options.live && {
+        subscribe(callbacks: LiveCallbacks) {
+          socket = callbacks;
+          return { update() {}, retry() {}, dispose() {} };
+        },
+      }),
       presenceSnapshot: async () =>
         new Map([[other.pubkey, "online" as const]]),
       writer: {
         kinds: [9],
-        sign: async (template) => signed(viewer, template),
+        sign,
         publish,
       },
     },
@@ -146,64 +158,85 @@ function setup(
     agentOwner,
     query,
     publish,
+    sign,
+    socket,
     openDirectMessage,
     dm: owner.session.directMessages,
   };
 }
-it("publishes the verified owner's targeted shutdown directly and never queues it for a later run", async () => {
-  const mine = setup({
-    profiles: async ({ other, viewer }) => [
-      eventDto(await agentProfile(other, "Mine", viewer)),
-    ],
-  });
-  const theirs = setup({
-    profiles: async ({ other, agentOwner }) => [
-      eventDto(await agentProfile(other, "Theirs", agentOwner)),
-    ],
-  });
-  try {
-    const signal = new AbortController().signal;
-    await expect(
-      theirs.owner.session.requestAgentShutdown(theirs.other.pubkey, signal),
-    ).rejects.toThrow(/owner/);
-    expect(theirs.openDirectMessage).not.toHaveBeenCalled();
-    mine.owner.session.presence.connected(true);
-    mine.owner.session.presence.subscribe(mine.other.pubkey, () => {}, true);
-    await vi.waitFor(() =>
-      expect(mine.owner.session.presence.status(mine.other.pubkey)).toBe(
-        "online",
-      ),
-    );
-    await mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal);
-    expect(
-      mine.publish.mock.calls.map(([event]) => [
-        event.pubkey,
-        event.kind,
-        event.content,
-        event.tags,
-      ]),
-    ).toEqual([
-      [
-        mine.viewer.pubkey,
-        9,
-        "!shutdown",
-        [
-          ["h", id],
-          ["p", mine.other.pubkey],
-        ],
+it.each([false, true])(
+  "publishes an owner's targeted shutdown only on the same live connection (disconnect during signing: %s)",
+  async (disconnected) => {
+    const mine = setup({
+      live: true,
+      profiles: async ({ other, viewer }) => [
+        eventDto(await agentProfile(other, "Mine", viewer)),
       ],
-    ]);
-    expect(mine.owner.session.outbox?.snapshot()).toHaveLength(0);
-    mine.owner.session.presence.connected(false);
-    await expect(
-      mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal),
-    ).rejects.toThrow();
-    expect(mine.publish).toHaveBeenCalledTimes(1);
-  } finally {
-    mine.owner.dispose();
-    theirs.owner.dispose();
-  }
-});
+    });
+    const theirs = setup({
+      profiles: async ({ other, agentOwner }) => [
+        eventDto(await agentProfile(other, "Theirs", agentOwner)),
+      ],
+    });
+    try {
+      const signal = new AbortController().signal;
+      const socket = mine.socket;
+      if (!socket) throw new Error("Test relay did not subscribe");
+      await expect(
+        theirs.owner.session.requestAgentShutdown(theirs.other.pubkey, signal),
+      ).rejects.toThrow(/owner/);
+      expect(theirs.openDirectMessage).not.toHaveBeenCalled();
+      socket.state({ status: "connected", routes: [] });
+      mine.owner.session.presence.subscribe(mine.other.pubkey, () => {}, true);
+      await vi.waitFor(() =>
+        expect(mine.owner.session.presence.status(mine.other.pubkey)).toBe(
+          "online",
+        ),
+      );
+      if (disconnected) {
+        mine.sign.mockImplementationOnce(async (template) => {
+          socket.state({ status: "retrying", routes: [] });
+          socket.state({ status: "connected", routes: [] });
+          return signed(mine.viewer, template);
+        });
+        await expect(
+          mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal),
+        ).rejects.toMatchObject({ name: "AbortError" });
+        expect(mine.publish).not.toHaveBeenCalled();
+        expect(mine.owner.session.outbox?.snapshot()).toHaveLength(0);
+        return;
+      }
+      await mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal);
+      expect(
+        mine.publish.mock.calls.map(([event]) => [
+          event.pubkey,
+          event.kind,
+          event.content,
+          event.tags,
+        ]),
+      ).toEqual([
+        [
+          mine.viewer.pubkey,
+          9,
+          "!shutdown",
+          [
+            ["h", id],
+            ["p", mine.other.pubkey],
+          ],
+        ],
+      ]);
+      expect(mine.owner.session.outbox?.snapshot()).toHaveLength(0);
+      socket.state({ status: "retrying", routes: [] });
+      await expect(
+        mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal),
+      ).rejects.toThrow();
+      expect(mine.publish).toHaveBeenCalledTimes(1);
+    } finally {
+      mine.owner.dispose();
+      theirs.owner.dispose();
+    }
+  },
+);
 
 it("opens using signed exact membership, then confirms the regular outbox message", async () => {
   const t = setup();
