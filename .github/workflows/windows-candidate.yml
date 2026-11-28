@@ -21,6 +21,6 @@ jobs:
       id-token: write
     with:
       candidates: true
-      # Signed-in TLS recovery passed in Windows run 44921983991. Verify installed IPC as a standard user.
+      # Package the Create/Edit merge at 479b09c1, verified in Windows run 46090462527.
       verify_registered_hosts: true
       preview_version: 1.0.7-preview.${{ github.run_number }}
