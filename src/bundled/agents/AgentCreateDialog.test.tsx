@@ -2038,8 +2038,8 @@ async function openHostedForm(
   const revision = "aa".repeat(32);
   const hosts = {
     recover: vi.fn(),
-    currentScope: vi.fn(),
-    registrationSignal: vi.fn(),
+    currentScope: vi.fn(() => placement),
+    registrationSignal: vi.fn(() => new AbortController().signal),
     saveSettings: vi.fn(),
     start: vi.fn(),
     settings: vi.fn(),
@@ -2496,8 +2496,11 @@ it("requires a fresh host catalog and enables a read-only refresh after expiry",
   expect(agents.create).not.toHaveBeenCalled();
 });
 
-it("drops a late harness list after switching hosts", async () => {
+it("uses the current host’s harnesses after switching hosts and withdraws them on removal", async () => {
   const { hosts, select, user, agents } = await hostedForm();
+  hosts.models.mockResolvedValue(hostModels("gpt-current"));
+  const registration = new AbortController();
+  hosts.registrationSignal.mockReturnValue(registration.signal);
   type Status = Awaited<ReturnType<typeof hosts.status>>;
   const original = await hosts.status.mock.results[0]?.value;
   if (!original) throw new Error("Expected the first host request");
@@ -2515,6 +2518,25 @@ it("drops a late harness list after switching hosts", async () => {
   expect(await screen.findByRole("option", { name: "Claude" })).toBeVisible();
   expect(screen.getByRole("option", { name: "Codex" })).toBeVisible();
   expect(hosts.models).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("option", { name: "Codex" }));
+  await user.click(screen.getByRole("button", { name: /Model:/ }));
+  (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "gpt-current" }),
+  );
+  expect(createButton()).toBeEnabled();
+  await user.click(screen.getByRole("combobox", { name: "Harness" }));
+  expect(await screen.findByRole("option", { name: "Claude" })).toBeVisible();
+  await act(async () => registration.abort());
+  expect(await screen.findByText(/no longer registered/i)).toBeVisible();
+  const retired = screen.getByRole("combobox", { name: "Harness" });
+  expect(retired).toBeDisabled();
+  expect(retired).toHaveTextContent("Unavailable");
+  expect(screen.queryByRole("option", { name: "Claude" })).toBeNull();
+  expect(screen.getByRole("button", { name: /Model:/ })).toBeDisabled();
+  expect(createButton()).toBeDisabled();
+  expect(hosts.models).toHaveBeenCalledTimes(1);
   expect(agents.create).not.toHaveBeenCalled();
 });
 

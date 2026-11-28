@@ -271,7 +271,9 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   ).toBeVisible();
   expect(status).not.toHaveBeenCalled();
   expect(models).not.toHaveBeenCalled();
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Start a stopped agent" }),
+  ).toBeNull();
   await openThinking("gpt-second");
   expect(screen.queryByRole("menuitemradio", { name: "LOW" })).toBeNull();
   await user.click(await screen.findByRole("menuitemradio", { name: "DEEP" }));
@@ -288,8 +290,10 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   const instructions = screen.getByRole("textbox", { name: "Instructions" });
   await user.clear(instructions);
   await user.type(instructions, "Updated prompt");
-  await user.click(screen.getByText("Start a stopped agent"));
-  const startButton = await screen.findByRole("button", { name: "Start" });
+  await user.click(screen.getByText("Host controls"));
+  const startButton = await screen.findByRole("button", {
+    name: "Start a stopped agent",
+  });
   expect(startButton).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Save for next Start" }));
   const saved = {
@@ -321,7 +325,9 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
     start.mock.calls.map(([target, view]) => [target.pubkey, view]),
   ).toEqual(Array(2).fill([agent.pubkey, { ...initial, saved }]));
   expect(screen.queryByText(/Last applied on host/)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Start a stopped agent" }),
+  ).toBeNull();
   scope = { ...scope, owner: "different-account" };
   view.rerender(
     <Identity agent={agent} save={vi.fn()} settingsSection="identity" />,

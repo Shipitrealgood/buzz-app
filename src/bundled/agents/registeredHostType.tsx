@@ -214,7 +214,8 @@ export function createRegisteredHostType(
       return () => ctrl.abort();
     }, [scope, cfg.host, cfg.generation, status, error, inspecting, revoked]);
 
-    const runtime = status?.runtimes.find((r) => r.runtimeId === cfg.runtimeId);
+    const runtimes = revoked ? [] : (status?.runtimes ?? []);
+    const runtime = runtimes.find((r) => r.runtimeId === cfg.runtimeId);
     const revision =
       status?.availability === "current" &&
       runtime?.configSupported &&
@@ -226,6 +227,7 @@ export function createRegisteredHostType(
       setObservation(undefined);
       setError("");
       if (
+        !revoked &&
         revision &&
         status &&
         status.expiresAt * 1000 > Date.now() &&
@@ -252,7 +254,15 @@ export function createRegisteredHostType(
           );
       }
       return () => ctrl.abort();
-    }, [scope, cfg.host, cfg.generation, cfg.runtimeId, revision, status]);
+    }, [
+      scope,
+      cfg.host,
+      cfg.generation,
+      cfg.runtimeId,
+      revision,
+      status,
+      revoked,
+    ]);
 
     const expiresAt = Math.min(
       status?.expiresAt ?? 0,
@@ -345,16 +355,23 @@ export function createRegisteredHostType(
               title="Harness"
               trailing={
                 <Select
+                  key={revoked ? "revoked" : "registered"}
                   label="Harness"
                   variant="compact"
                   align="end"
-                  value={cfg.runtimeId}
-                  placeholder={!status ? "Loading…" : "Choose a harness"}
-                  disabled={disabled || !status?.runtimes.length || expired}
+                  value={revoked ? "" : cfg.runtimeId}
+                  placeholder={
+                    revoked
+                      ? "Unavailable"
+                      : !status
+                        ? "Loading…"
+                        : "Choose a harness"
+                  }
+                  disabled={disabled || !runtimes.length || expired}
                   groups={[
                     {
                       label: "Host",
-                      options: (status?.runtimes ?? []).map((r) => ({
+                      options: runtimes.map((r) => ({
                         value: r.runtimeId,
                         label: runtimeTitle(r),
                         disabled:
@@ -363,9 +380,17 @@ export function createRegisteredHostType(
                     },
                   ]}
                   onValueChange={(runtimeId) => {
-                    const found = status?.runtimes.find(
+                    const found = runtimes.find(
                       (r) => r.runtimeId === runtimeId,
                     );
+                    if (
+                      revoked ||
+                      expired ||
+                      hosts.currentScope() !== scope ||
+                      !found?.configSupported ||
+                      found.availability !== "available"
+                    )
+                      return;
                     const { harnessId: _, ...rest } = cfg;
                     setObservation(undefined);
                     onChange({
@@ -418,7 +443,7 @@ export function createRegisteredHostType(
                       observation?.expiresAt,
                     ]),
                     loadEfforts: async (signal: AbortSignal) => {
-                      if (hosts.currentScope() !== scope)
+                      if (revoked || hosts.currentScope() !== scope)
                         throw new Error(scopeChanged);
                       const detail = await hosts.models(
                         {
@@ -657,7 +682,7 @@ export function createRegisteredHostType(
               onToggle={(event) => setShowStart(event.currentTarget.open)}
             >
               <summary className="cursor-pointer text-body-sm text-secondary">
-                Start a stopped agent
+                Host controls
               </summary>
               {showStart && (
                 <div className="mt-2">
@@ -666,7 +691,7 @@ export function createRegisteredHostType(
                     loading={action === "start"}
                     onClick={() => void apply("start")}
                   >
-                    Start
+                    Start a stopped agent
                   </Button>
                 </div>
               )}

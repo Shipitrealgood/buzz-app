@@ -185,7 +185,7 @@ if that desktop app is up and running.
   edit its model, Thinking and instructions. **Save for next Start** keeps the
   changes on this desktop. **Last applied on host** shows the last confirmed
   settings while changes are pending. Once the agent is stopped, expand
-  **Start a stopped agent** and choose **Start** to apply the saved
+  **Host controls** and choose **Start a stopped agent** to apply the saved
   settings to the same agent and harness.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
