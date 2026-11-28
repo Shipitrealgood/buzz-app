@@ -21,6 +21,6 @@ jobs:
       id-token: write
     with:
       candidates: true
-      # Package the registered-host picker and Edit controls reviewed at 349d5414.
+      # Package the registered-host presence and Start/Stop controls reviewed at 46864546.
       verify_registered_hosts: true
       preview_version: 1.0.7-preview.${{ github.run_number }}
