@@ -54,7 +54,11 @@ function setup(
     extra?: boolean;
     /** Other profiles the relay holds, beside these people's. A newer one
      * for `other` replaces its profile. */
-    profiles?: (keys: { other: Key; agentOwner: Key }) => Promise<RelayEvent[]>;
+    profiles?: (keys: {
+      other: Key;
+      agentOwner: Key;
+      viewer: Key;
+    }) => Promise<RelayEvent[]>;
     /** Label identities as the app does, telling namesakes apart. */
     names?: boolean;
   } = {},
@@ -98,7 +102,7 @@ function setup(
               tags: [["auth", agentOwner.pubkey, "", "a".repeat(128)]],
             }),
         ...(options.extra ? [profile(unnamed, { name: "Unnamed" })] : []),
-        ...((await options.profiles?.({ other, agentOwner })) ?? []),
+        ...((await options.profiles?.({ other, agentOwner, viewer })) ?? []),
       ];
     return options.lagging &&
       !filters.every((filter) => filter.consistency === "strong")
@@ -116,6 +120,8 @@ function setup(
       media: () => undefined,
       query,
       openDirectMessage,
+      presenceSnapshot: async () =>
+        new Map([[other.pubkey, "online" as const]]),
       writer: {
         kinds: [9],
         sign: async (template) => signed(viewer, template),
@@ -124,6 +130,12 @@ function setup(
     },
     {
       outboxStorage: { load: () => [], save: () => {} },
+      presenceActivity: {
+        visible: () => true,
+        status: () => "online",
+        subscribe: () => () => {},
+        dispose() {},
+      },
       ...(options.names ? { identityNames: namingDirectory } : {}),
     },
   );
@@ -138,6 +150,61 @@ function setup(
     dm: owner.session.directMessages,
   };
 }
+it("publishes the verified owner's targeted shutdown directly and never queues it for a later run", async () => {
+  const mine = setup({
+    profiles: async ({ other, viewer }) => [
+      eventDto(await agentProfile(other, "Mine", viewer)),
+    ],
+  });
+  const theirs = setup({
+    profiles: async ({ other, agentOwner }) => [
+      eventDto(await agentProfile(other, "Theirs", agentOwner)),
+    ],
+  });
+  try {
+    const signal = new AbortController().signal;
+    await expect(
+      theirs.owner.session.requestAgentShutdown(theirs.other.pubkey, signal),
+    ).rejects.toThrow(/owner/);
+    expect(theirs.openDirectMessage).not.toHaveBeenCalled();
+    mine.owner.session.presence.connected(true);
+    mine.owner.session.presence.subscribe(mine.other.pubkey, () => {}, true);
+    await vi.waitFor(() =>
+      expect(mine.owner.session.presence.status(mine.other.pubkey)).toBe(
+        "online",
+      ),
+    );
+    await mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal);
+    expect(
+      mine.publish.mock.calls.map(([event]) => [
+        event.pubkey,
+        event.kind,
+        event.content,
+        event.tags,
+      ]),
+    ).toEqual([
+      [
+        mine.viewer.pubkey,
+        9,
+        "!shutdown",
+        [
+          ["h", id],
+          ["p", mine.other.pubkey],
+        ],
+      ],
+    ]);
+    expect(mine.owner.session.outbox?.snapshot()).toHaveLength(0);
+    mine.owner.session.presence.connected(false);
+    await expect(
+      mine.owner.session.requestAgentShutdown(mine.other.pubkey, signal),
+    ).rejects.toThrow();
+    expect(mine.publish).toHaveBeenCalledTimes(1);
+  } finally {
+    mine.owner.dispose();
+    theirs.owner.dispose();
+  }
+});
+
 it("opens using signed exact membership, then confirms the regular outbox message", async () => {
   const t = setup();
   const opened = vi.fn();

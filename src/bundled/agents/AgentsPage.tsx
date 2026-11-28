@@ -17,6 +17,7 @@ import { ConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { AgentDetails, useSyncLine } from "./AgentDetails";
 import { communityDestination } from "../../features/communities/destination";
+import { PresenceIndicator } from "../../features/presence/react";
 import { communityIcon } from "../../features/communities/community-icon";
 import { communityName } from "../../features/communities/names";
 import type {
@@ -1579,6 +1580,15 @@ function InventoryCard({
             </MenuRoot>
           }
         >
+          {type?.remote?.reportsPresence &&
+            session?.presence &&
+            session.viewer === agent.owner &&
+            service.relay(agent.key)?.snapshot().session === session && (
+              <PresenceIndicator
+                presence={session.presence}
+                pubkey={agent.pubkey}
+              />
+            )}
           {((Model && !automatic) || error) && (
             <div
               data-card-control=""

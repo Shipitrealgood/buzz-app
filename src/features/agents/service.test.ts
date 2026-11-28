@@ -18038,10 +18038,16 @@ it("leaves an agent another copy of the app holds to that copy, and does not say
   expect(said(presence)).toEqual([`online:${bot}`]);
 });
 
-it("tells each community which agent types run remotely, so their agents show online", async () => {
+it("assumes availability only for hosted providers whose agents do not announce presence", async () => {
   vi.useFakeTimers();
   const { service, plugin, session } = await setup();
   plugin.agents.register(cloud().type);
+  const selfReporting = cloud();
+  plugin.agents.register({
+    ...selfReporting.type,
+    id: "registered-host",
+    remote: { ...selfReporting.remote, reportsPresence: true },
+  });
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.advanceTimersByTimeAsync(10_000);
   const told = vi.mocked(session.presence.remoteRuntimes)?.mock.calls ?? [];

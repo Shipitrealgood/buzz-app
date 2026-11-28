@@ -3,9 +3,15 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
+import {
+  PresenceIndicator,
+  usePresenceStatus,
+} from "../../features/presence/react";
+import type { RelayData } from "../../features/relay/service";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { ModelFamilyMenu } from "../../features/agents/ModelFamilyMenu";
 import type {
@@ -104,8 +110,12 @@ function thinkingLevels(
   return obs.models.catalog.thinkingLevels ?? [];
 }
 
+const noConnection = () => undefined;
+const noSubscription = () => () => {};
+
 export function createRegisteredHostType(
   hosts: RegisteredHostsClient,
+  relayData?: RelayData,
 ): AgentType<HostedAgentConfig> {
   async function currentChoice(value: unknown, signal: AbortSignal) {
     const cfg = value as HostedAgentConfig | undefined;
@@ -521,9 +531,41 @@ export function createRegisteredHostType(
     const [edit, setEdit] = useState<HostedAgentConfig>();
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
-    const [showStart, setShowStart] = useState(false);
-    const [action, setAction] = useState<"save" | "start">();
+    const [action, setAction] = useState<"save" | "start" | "stop">();
+    const [waitingFor, setWaitingFor] = useState<"online" | "offline">();
     const active = useRef<AbortController | null>(null);
+    const connection = useSyncExternalStore(
+      relayData?.subscribe ?? noSubscription,
+      relayData?.snapshot ?? noConnection,
+    );
+    const session =
+      connection?.status === "ready" &&
+      !connection.cached &&
+      connection.viewer === owner &&
+      scope &&
+      connection.origin === scope.community &&
+      scope === hosts.currentScope()
+        ? connection.session
+        : undefined;
+    const presence = usePresenceStatus(session?.presence, pubkey, true);
+    const reachable = presence === "online" || presence === "away";
+    useEffect(() => {
+      if (!waitingFor) return;
+      if (
+        (waitingFor === "online" && reachable) ||
+        (waitingFor === "offline" && presence === "offline")
+      ) {
+        setWaitingFor(undefined);
+      }
+    }, [waitingFor, reachable, presence]);
+    useEffect(() => {
+      if (!waitingFor) return;
+      const timer = window.setTimeout(() => {
+        setWaitingFor(undefined);
+        setNotice("The expected presence change has not been confirmed.");
+      }, 60_000);
+      return () => window.clearTimeout(timer);
+    }, [waitingFor]);
 
     const launch = (view: HostedSettings): HostedLaunchSettings =>
       view.saved ?? {
@@ -567,7 +609,7 @@ export function createRegisteredHostType(
     );
     const busy = action !== undefined;
     useAgentSaveState(dirty, busy);
-    async function apply(choice: "save" | "start") {
+    async function apply(choice: "save" | "start" | "stop") {
       const ctrl = active.current;
       if (!settings || !config || busy || !ctrl || ctrl.signal.aborted) return;
       setError("");
@@ -576,6 +618,16 @@ export function createRegisteredHostType(
         setError(scopeChanged);
         return;
       }
+      if (
+        choice !== "save" &&
+        (!session ||
+          waitingFor ||
+          connection !== relayData?.snapshot() ||
+          (choice === "start"
+            ? session.presence.status(pubkey) !== "offline" || dirty
+            : !["online", "away"].includes(session.presence.status(pubkey))))
+      )
+        return;
       setAction(choice);
       try {
         if (choice === "save") {
@@ -593,13 +645,42 @@ export function createRegisteredHostType(
             setSettings(result);
             setEdit(undefined);
           }
-        } else {
+        } else if (choice === "stop" && session && relayData) {
+          const changed = new AbortController();
+          const unsubscribe = relayData.subscribe(() => {
+            const now = relayData.snapshot();
+            if (
+              hosts.currentScope() !== scope ||
+              now.session !== session ||
+              now.status !== "ready" ||
+              now.cached
+            )
+              changed.abort();
+          });
+          try {
+            await session.requestAgentShutdown(
+              pubkey,
+              AbortSignal.any([
+                ctrl.signal,
+                changed.signal,
+                hosts.registrationSignal(settings),
+              ]),
+            );
+            if (!ctrl.signal.aborted && !changed.signal.aborted) {
+              setWaitingFor("offline");
+              session.presence.refresh();
+            }
+          } finally {
+            unsubscribe();
+          }
+        } else if (choice === "start") {
           const result = await hosts.start(agent, settings, ctrl.signal);
           if (!ctrl.signal.aborted) {
             setSettings(result.settings);
             setEdit(undefined);
             if (result.applied) {
-              setShowStart(false);
+              setWaitingFor("online");
+              session?.presence.refresh();
               setNotice("The host confirmed Start.");
             } else
               setError(
@@ -677,24 +758,34 @@ export function createRegisteredHostType(
                 </Button>
               </div>
             )}
-            <details
-              open={showStart}
-              onToggle={(event) => setShowStart(event.currentTarget.open)}
-            >
+            <details>
               <summary className="cursor-pointer text-body-sm text-secondary">
-                Host controls
+                Host controls{" · "}
+                {session && presence !== "unknown" ? (
+                  <PresenceIndicator
+                    presence={session.presence}
+                    pubkey={pubkey}
+                    profile
+                  />
+                ) : (
+                  "Status unavailable"
+                )}
               </summary>
-              {showStart && (
-                <div className="mt-2">
-                  <Button
-                    disabled={dirty || busy}
-                    loading={action === "start"}
-                    onClick={() => void apply("start")}
-                  >
-                    Start a stopped agent
-                  </Button>
-                </div>
-              )}
+              <div className="mt-2" aria-live="polite">
+                {waitingFor
+                  ? waitingFor === "offline"
+                    ? "Stop requested. Waiting for Offline…"
+                    : "Waiting for Online…"
+                  : presence !== "unknown" && (
+                      <Button
+                        disabled={busy || (!reachable && dirty)}
+                        loading={action === "start" || action === "stop"}
+                        onClick={() => void apply(reachable ? "stop" : "start")}
+                      >
+                        {reachable ? "Stop" : "Start"}
+                      </Button>
+                    )}
+              </div>
             </details>
           </div>
         )}
@@ -767,6 +858,7 @@ export function createRegisteredHostType(
       },
     ],
     remote: {
+      reportsPresence: true,
       async resumeProvision(saved, next, signal) {
         const retained = saved as HostedAgentConfig | undefined;
         const draft = await currentChoice(next, signal);

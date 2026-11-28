@@ -1,4 +1,5 @@
 import type { LocalAgentSource } from "../agents/local-activity";
+import { attestedOwner } from "../agents/owner-attestation";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
 import { npubEncode } from "nostr-tools/nip19";
@@ -123,6 +124,7 @@ import { attemptEnded } from "./withdraw";
 import type { ReadTransport } from "./transport";
 import type { LiveGlobal, LiveSnapshot, LiveSubscription } from "./live";
 import {
+  hasEventProof,
   hasTag,
   type ReadFilter,
   type RelayEvent,
@@ -3005,6 +3007,63 @@ export function createRelaySession(
       );
       await traffic.publish(event, signal);
       return true;
+    },
+    /** A Stop applies to this run. Publish the owner's targeted DM once so
+     * an offline outbox cannot replay it against a subsequent Start. */
+    async requestAgentShutdown(
+      pubkey: string,
+      signal: AbortSignal,
+    ): Promise<void> {
+      const bounded = AbortSignal.any([
+        signal,
+        lifetime.signal,
+        AbortSignal.timeout(15_000),
+      ]);
+      bounded.throwIfAborted();
+      await profiles.queries.ensure([pubkey], "foreground");
+      const profile = profiles.queries.event?.(pubkey);
+      if (
+        !transport ||
+        !profile ||
+        !hasEventProof(profile) ||
+        (await attestedOwner(profile)) !== transport.viewer
+      )
+        throw new Error("Only the agent’s owner can request Stop.");
+      bounded.throwIfAborted();
+      if (!writer) throw new Error("Sending is unavailable.");
+      const presenceAtRequest = observedPresence.status(pubkey);
+      if (presenceAtRequest !== "online" && presenceAtRequest !== "away")
+        throw new Error("The agent is not reachable.");
+      const channel = await session.directMessages.open([pubkey], bounded);
+      const template = {
+        kind: 9,
+        content: "!shutdown",
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ["h", channel],
+          ["p", pubkey],
+        ],
+      };
+      const check = () => {
+        bounded.throwIfAborted();
+        if (
+          profiles.queries.event?.(pubkey) !== profile ||
+          !channels.canWrite(channel) ||
+          // Opening a new DM clears presence along with the old access view.
+          observedPresence.status(pubkey) === "offline"
+        )
+          throw new Error("The agent or its direct message is unavailable.");
+        validateChannelWrite(template);
+        validateNewRecipients(template);
+      };
+      check();
+      const event = await writer.sign(template, bounded);
+      if (event.pubkey !== transport?.viewer)
+        throw new Error("The active signing identity changed.");
+      const checkMention = await prepareMentionPublication(event, bounded);
+      check();
+      checkMention?.();
+      await writer.publish(event, bounded);
     },
     channelCreation,
     channelKit: channelKit.capability,

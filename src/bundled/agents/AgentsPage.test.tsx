@@ -3858,6 +3858,55 @@ it.each([false, true])(
   },
 );
 
+it("shows a self-reporting agent's presence only in its own community", () => {
+  const here = {
+    ...agent("Ada", 1),
+    place: "hosted" as const,
+    type: "test/host",
+  };
+  const elsewhere = {
+    ...here,
+    ...agent("Bea", 2),
+    type: here.type,
+    place: here.place,
+    relay: "wss://other.example",
+  };
+  const view = setup([here, elsewhere]);
+  view.types.push({
+    ...view.types[0],
+    key: here.type,
+    remote: { reportsPresence: true },
+  } as RegisteredAgentType);
+  const owner = createRelaySession(null);
+  const session = {
+    ...owner.session,
+    viewer: here.owner,
+    presence: { ...owner.session.presence, status: () => "online" as const },
+  };
+  const snapshot = { status: "ready" as const, generation: 1, session };
+  const relay = { ...view.relay, snapshot: () => snapshot };
+  const agents = {
+    ...view.agents,
+    relay: (key: string) => (key === here.key ? relay : undefined),
+  };
+  try {
+    view.rerender(<AgentsPage agents={agents} relay={relay} />);
+    expect(
+      within(screen.getByRole("gridcell", { name: "Ada" })).getByRole("img", {
+        name: "Presence: Online",
+      }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByRole("gridcell", { name: "Bea" })).queryByRole("img", {
+        name: "Presence: Online",
+      }),
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
 it("saves a card model through its type and keeps failures on the card", async () => {
   const user = userEvent.setup();
   const saved = agent("Ada", 1);

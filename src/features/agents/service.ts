@@ -1419,6 +1419,8 @@ export type AgentType<Config = unknown> = {
  * the owner's agent list; every step is asked again after a failure, so each
  * must be safe to repeat. `community` is the agent's `wss://` community. */
 export type RemoteAgentType = Readonly<{
+  /** Its agents announce their own relay presence while running. */
+  reportsPresence?: boolean;
   /** Resumes an already provisioned identity with its provisioned picture.
    * Reject incompatible replacement configuration before saving the draft. */
   resumeProvision?(
@@ -9843,9 +9845,9 @@ export class AgentsService extends Service implements Agents {
     }
     for (const origin of this.presence.keys())
       if (!this.bound.has(origin)) this.presence.delete(origin);
-    // Hosted agents send no presence; each community shows them by type.
+    // Providers that wake agents on demand have no live presence of their own.
     const remote = this.types().flatMap((type) =>
-      type.remote ? [type.key] : [],
+      type.remote && !type.remote.reportsPresence ? [type.key] : [],
     );
     for (const { binding } of this.bound.values())
       binding?.session.presence?.remoteRuntimes?.(remote);

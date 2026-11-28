@@ -69,7 +69,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const hostsClient = nativeRegisteredHosts(currentScope);
     loadRegisteredHosts = async (signal) =>
       currentScope() ? hostsClient.recover(signal) : undefined;
-    ctx.agents.register(createRegisteredHostType(hostsClient));
+    ctx.agents.register(createRegisteredHostType(hostsClient, relay));
   }
   if (isTauri()) {
     // Gateway readiness probes go out under this plugin's native grant for

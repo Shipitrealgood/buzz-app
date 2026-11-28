@@ -184,9 +184,11 @@ if that desktop app is up and running.
 - On the desktop that created a registered-host agent, open **Identity** to
   edit its model, Thinking and instructions. **Save for next Start** keeps the
   changes on this desktop. **Last applied on host** shows the last confirmed
-  settings while changes are pending. Once the agent is stopped, expand
-  **Host controls** and choose **Start a stopped agent** to apply the saved
-  settings to the same agent and harness.
+  settings while changes are pending. The agent card and **Host controls** show
+  its presence in this community. Expand **Host controls** to **Stop** an
+  online agent. When it shows **Offline**, choose **Start** to run the same
+  agent with its saved settings. A lost connection can also appear offline.
+  The host checks the running service before applying the new settings.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose

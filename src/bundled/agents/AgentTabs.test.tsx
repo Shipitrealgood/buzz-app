@@ -22,6 +22,8 @@ import {
   type HostedSettings,
 } from "../../features/agents/registered-hosts";
 import { AgentTabs } from "./AgentTabs";
+import type { RelayData } from "../../features/relay/service";
+import type { PresenceStatus } from "../../features/presence/presence";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 
 afterEach(cleanup);
@@ -249,7 +251,36 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
         },
       };
     });
-  const Identity = createRegisteredHostType(hosts).tabs?.[0]?.component;
+  const listeners = new Set<() => void>();
+  let presence: PresenceStatus = "unknown";
+  const report = (value: PresenceStatus) =>
+    act(() => {
+      presence = value;
+      for (const listener of listeners) listener();
+    });
+  const session = {
+    requestAgentShutdown: vi.fn(async () => {}),
+    presence: {
+      status: () => presence,
+      limited: () => false,
+      refresh: () => {},
+      subscribe: (_key: string, listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  };
+  const connection = {
+    session,
+    viewer: scope.owner,
+    origin: scope.community,
+    status: "ready",
+  };
+  const relay = {
+    subscribe: () => () => {},
+    snapshot: () => connection,
+  } as unknown as RelayData;
+  const Identity = createRegisteredHostType(hosts, relay).tabs?.[0]?.component;
   if (!Identity) throw new Error("Missing host settings tab");
   const agent = {
     ...props.agent,
@@ -271,9 +302,22 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   ).toBeVisible();
   expect(status).not.toHaveBeenCalled();
   expect(models).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole("button", { name: "Start a stopped agent" }),
-  ).toBeNull();
+  await user.click(screen.getByText(/Host controls/));
+  expect(screen.getByText(/Status unavailable/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  report("online");
+  expect(screen.getByRole("img", { name: "Presence: Online" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(session.requestAgentShutdown).toHaveBeenCalledExactlyOnceWith(
+    agent.pubkey,
+    expect.any(AbortSignal),
+  );
+  expect(await screen.findByText(/Stop requested/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  report("offline");
+  expect(screen.getByRole("img", { name: "Presence: Offline" })).toBeVisible();
   await openThinking("gpt-second");
   expect(screen.queryByRole("menuitemradio", { name: "LOW" })).toBeNull();
   await user.click(await screen.findByRole("menuitemradio", { name: "DEEP" }));
@@ -290,9 +334,8 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   const instructions = screen.getByRole("textbox", { name: "Instructions" });
   await user.clear(instructions);
   await user.type(instructions, "Updated prompt");
-  await user.click(screen.getByText("Host controls"));
   const startButton = await screen.findByRole("button", {
-    name: "Start a stopped agent",
+    name: "Start",
   });
   expect(startButton).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Save for next Start" }));
@@ -325,9 +368,9 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
     start.mock.calls.map(([target, view]) => [target.pubkey, view]),
   ).toEqual(Array(2).fill([agent.pubkey, { ...initial, saved }]));
   expect(screen.queryByText(/Last applied on host/)).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Start a stopped agent" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  report("online");
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
   scope = { ...scope, owner: "different-account" };
   view.rerender(
     <Identity agent={agent} save={vi.fn()} settingsSection="identity" />,
