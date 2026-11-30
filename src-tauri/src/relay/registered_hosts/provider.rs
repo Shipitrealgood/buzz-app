@@ -314,6 +314,17 @@ fn require_active_host(d: &Device, s: &Session<'_>, host: &str, gen: &str) -> Re
     Ok(scope)
 }
 
+#[derive(Debug)]
+struct InterruptedOperationRead {
+    id: String,
+    category: &'static str,
+}
+impl std::fmt::Display for InterruptedOperationRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Operation read failed: {}", self.category)
+    }
+}
+
 struct OpCtx<'a, 'b> {
     s: &'a Session<'b>,
     d: &'a mut Device,
@@ -327,18 +338,27 @@ impl<'a, 'b> OpCtx<'a, 'b> {
         self.m
             .operation(self.d, &|| self.s.keys(), id)
             .await
-            .map_err(|e| anyhow!("Operation read failed: {}", operation_error_category(&e)))
+            .map_err(|e| {
+                let category = operation_error_category(&e);
+                if matches!(category, "read-closed" | "read-timeout") {
+                    anyhow::Error::msg(InterruptedOperationRead {
+                        id: id.into(),
+                        category,
+                    })
+                } else {
+                    anyhow!("Operation read failed: {category}")
+                }
+            })
     }
     async fn poll_op(&mut self, id: &str) -> Result<Operation> {
-        for i in 0..POLL_TRIES {
+        // Starting a harness can take several seconds. Space out reads on the owner's relay budget.
+        for _ in 0..10 {
             let op = self.read_op(id).await?;
             if op.admitted && op.state != "pending" {
                 return Ok(op);
             }
-            if i + 1 < POLL_TRIES {
-                tokio::time::sleep(POLL_WAIT).await;
-                self.s.keys()?;
-            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.s.keys()?;
         }
         self.read_op(id).await
     }
@@ -399,6 +419,57 @@ impl<'a, 'b> OpCtx<'a, 'b> {
         st.permits(&r.scope, &rev, &r.runtime_id, now_secs()?)?;
         Ok((st, rev))
     }
+}
+
+pub(super) async fn recover_confirmation(
+    launched: Result<()>,
+    read_again: impl AsyncFnOnce(String) -> Result<()>,
+) -> Result<()> {
+    match launched {
+        Err(error) if error.is::<InterruptedOperationRead>() => {
+            let id = error.downcast::<InterruptedOperationRead>()?.id;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            read_again(id).await.map_err(|error| {
+                if error.is::<InterruptedOperationRead>() {
+                    anyhow!("The host's reply is still unavailable. Use Finish setup on this agent to check again.")
+                } else {
+                    error
+                }
+            })
+        }
+        result => result,
+    }
+}
+
+// Reconcile only the retained operation on a freshly authenticated connection.
+pub(super) async fn confirm_launch(
+    s: &Session<'_>,
+    d: &mut Device,
+    m: &mut Management,
+    pk: PublicKey,
+    id: &str,
+    model: Option<&str>,
+) -> Result<()> {
+    let k = s.keys()?;
+    let res = d
+        .reservation(&s.community, &k, &pk)?
+        .context("Agent reservation not found")?;
+    ensure!(
+        matches!(res.state, Prepared | Active) && res.operation_id.as_deref() == Some(id),
+        "Host placement changed. Reopen this agent."
+    );
+    let intent = d
+        .deployment_intent(&s.community, &k, id)?
+        .context("Missing deployment")?;
+    let snapshot = d.restore_materialization(&s.community, &k, &intent)?;
+    ensure!(
+        model.is_none_or(|id| Some(id) == snapshot["record"]["model"].as_str()),
+        "This agent already has a retained model. Retry the original selection."
+    );
+    let effort = serde_json::from_value(snapshot["record"]["effort"].clone())?;
+    let mut ctx = OpCtx { s, d, m, k, pk };
+    let op = ctx.poll_op(id).await?;
+    ctx.finish_applied(id, &op, Some(effort))
 }
 
 pub(super) async fn status_inner(
@@ -817,7 +888,17 @@ pub(crate) async fn registered_host_activate<R: tauri::Runtime>(
         input.pubkey.clone(),
     );
     with_dev((&app, &identity), &o, &c, Some(&p), async |s, d| {
-        with_mgmt(s, &fi, async |m| activate_inner(s, d, m, input, None).await).await
+        let pk = PublicKey::from_hex(&input.pubkey)?;
+        let model = input.model_id.clone().filter(|id| !id.trim().is_empty());
+        let launched =
+            with_mgmt(s, &fi, async |m| activate_inner(s, d, m, input, None).await).await;
+        recover_confirmation(launched, async |id| {
+            with_mgmt(s, &fi, async |m| {
+                confirm_launch(s, d, m, pk, &id, model.as_deref()).await
+            })
+            .await
+        })
+        .await
     })
     .await
 }

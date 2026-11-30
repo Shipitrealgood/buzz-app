@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { modelLogo, type ModelChoice } from "./ModelPicker";
 import {
   CaretDownIcon,
@@ -108,9 +108,7 @@ export function ModelFamilyMenu({
   label: string;
   effort?: string | undefined;
   effortLabel?: string | undefined;
-  onEffortChange?:
-    | ((model: string, effort: string, expiresAt?: number) => void)
-    | undefined;
+  onEffortChange?: ((model: string, effort: string) => void) | undefined;
   compact?: boolean;
   onConfigure?: (() => void) | undefined;
   onOpen?: () => void;
@@ -361,44 +359,21 @@ function EffortMenu({
   mark: boolean;
   selected: boolean;
   effort: string;
-  onChange(model: string, effort: string, expiresAt?: number): void;
+  onChange(model: string, effort: string): void;
 }) {
   const [levels, setLevels] = useState(model.efforts);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
   return (
     <MenuSubmenu
       onOpenChange={(open) => {
-        pending.current?.abort();
-        if (!open || !model.loadEfforts) return;
-        if (
-          levels?.every(
-            (level) =>
-              level.expiresAt === undefined ||
-              level.expiresAt * 1000 > Date.now(),
-          )
-        )
-          return;
-        const ctrl = new AbortController();
-        pending.current = ctrl;
+        if (!open || levels || loading || !model.loadEfforts) return;
         setLoading(true);
-        setLevels(undefined);
         setError("");
         void model
-          .loadEfforts(ctrl.signal)
-          .then(
-            (result) => {
-              if (!ctrl.signal.aborted) setLevels(result);
-            },
-            (reason) => {
-              if (!ctrl.signal.aborted) setError(String(reason));
-            },
-          )
-          .finally(() => {
-            if (!ctrl.signal.aborted) setLoading(false);
-          });
+          .loadEfforts()
+          .then(setLevels, (reason) => setError(String(reason)))
+          .finally(() => setLoading(false));
       }}
     >
       <MenuSubmenuTrigger role="menuitemradio" aria-checked={selected}>
@@ -409,22 +384,13 @@ function EffortMenu({
       <MenuSubmenuPopup aria-label={`${model.label} thinking effort`}>
         {loading && <MenuItem disabled>Loading thinking levels…</MenuItem>}
         {error && <MenuItem disabled>Could not load thinking levels</MenuItem>}
-        {!levels?.length && !model.automaticEffort && (
+        {(!levels?.length || error) && (
           <MenuItem onClick={() => onChange(model.id, "")}>Use model</MenuItem>
         )}
         <MenuRadioGroup
           value={selected ? effort : null}
-          onValueChange={(id) => {
-            const expiry = levels?.find((level) => level.id === id)?.expiresAt;
-            if (expiry === undefined) onChange(model.id, id);
-            else onChange(model.id, id, expiry);
-          }}
+          onValueChange={(level) => onChange(model.id, level)}
         >
-          {!levels?.length && model.automaticEffort && (
-            <MenuRadioItem value="" closeOnClick>
-              Automatic
-            </MenuRadioItem>
-          )}
           {(levels ?? []).map((level) => (
             <MenuRadioItem key={level.id} value={level.id} closeOnClick>
               {level.label}

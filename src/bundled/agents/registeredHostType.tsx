@@ -302,9 +302,74 @@ export function createRegisteredHostType(
     const supportsThinking =
       observation?.models.state === "available" &&
       observation.models.catalog.thinkingLevels !== undefined;
+    const [detail, setDetail] = useState<RegisteredHostModels>();
+    const [detailError, setDetailError] = useState("");
+    const [detailRetry, setDetailRetry] = useState<{ modelId: string }>();
+    const [inspectedModel, setInspectedModel] = useState("");
+    const inspectThinking = !fixedRuntime || inspectedModel === cfg.modelId;
+    useEffect(() => {
+      setDetail(undefined);
+      setDetailError("");
+      if (
+        !inspectThinking ||
+        !supportsThinking ||
+        !chosenModel ||
+        !revision ||
+        revoked ||
+        hosts.currentScope() !== scope
+      )
+        return;
+      const ctrl = new AbortController();
+      void hosts
+        .models(
+          {
+            host: cfg.host,
+            generation: cfg.generation,
+            runtimeId: cfg.runtimeId,
+            catalogRevision: revision,
+            modelId: chosenModel.id,
+          },
+          ctrl.signal,
+          detailRetry?.modelId === chosenModel.id,
+        )
+        .then(
+          (result) => {
+            if (ctrl.signal.aborted) return;
+            const problem = readinessMessage(result);
+            if (
+              problem ||
+              result.models.state !== "available" ||
+              result.models.catalog.selectedModel !== chosenModel.id ||
+              !result.models.catalog.thinkingLevels ||
+              !(result.expiresAt * 1000 > Date.now())
+            ) {
+              setDetailError(problem || "Thinking choices are unavailable.");
+            } else {
+              setDetail(result);
+            }
+          },
+          () => {
+            if (!ctrl.signal.aborted)
+              setDetailError("Could not load thinking levels.");
+          },
+        );
+      return () => ctrl.abort();
+    }, [
+      cfg.host,
+      cfg.generation,
+      cfg.runtimeId,
+      chosenModel,
+      revision,
+      revoked,
+      scope,
+      supportsThinking,
+      inspectThinking,
+      detailRetry,
+    ]);
     const effortLabel = cfg.effort
       ? cfg.effort.charAt(0).toUpperCase() + cfg.effort.slice(1)
       : "Automatic";
+    const levels = thinkingLevels(detail, cfg.modelId);
     function chooseModel(modelId: string, effort = "", detailExpiry?: number) {
       if (revoked || hosts.currentScope() !== scope || !revision) return;
       const validUntil = Math.min(expiresAt, detailExpiry ?? Infinity);
@@ -432,66 +497,102 @@ export function createRegisteredHostType(
               }}
               onOpen={() => setInspecting(true)}
               menuMessage={awaitingChoices ? "Loading host models…" : undefined}
-              effort={cfg.effort}
-              effortLabel={
-                supportsThinking || cfg.effort || (fixedRuntime && !observation)
-                  ? `Thinking: ${effortLabel}`
-                  : undefined
-              }
               models={models.map((m) => ({
                 id: m.id,
                 label: m.name ?? m.id,
                 ...(m.description ? { description: m.description } : {}),
-                ...(supportsThinking &&
-                  revision && {
-                    automaticEffort: true,
-                    effortScope: JSON.stringify([
-                      cfg.host,
-                      cfg.generation,
-                      cfg.runtimeId,
-                      revision,
-                      observation?.expiresAt,
-                    ]),
-                    loadEfforts: async (signal: AbortSignal) => {
-                      if (revoked || hosts.currentScope() !== scope)
-                        throw new Error(scopeChanged);
-                      const detail = await hosts.models(
-                        {
-                          host: cfg.host,
-                          generation: cfg.generation,
-                          runtimeId: cfg.runtimeId,
-                          catalogRevision: revision,
-                          modelId: m.id,
-                        },
-                        signal,
-                      );
-                      const problem = readinessMessage(detail);
-                      if (problem) throw new Error(problem);
-                      return [
-                        {
-                          id: "",
-                          label: "Automatic",
-                          expiresAt: detail.expiresAt,
-                        },
-                        ...thinkingLevels(detail, m.id).map((level) => ({
-                          id: level.value,
-                          label: level.name,
-                          expiresAt: detail.expiresAt,
-                        })),
-                      ];
-                    },
-                  }),
               }))}
               disabled={
                 disabled || expired || (!awaitingChoices && !models.length)
               }
-              onChange={chooseModel}
-              onEffortChange={(model, effort, detailExpiry) =>
-                chooseModel(model, effort, effort ? detailExpiry : undefined)
-              }
+              onChange={(id) => {
+                setInspectedModel(id);
+                if (id !== cfg.modelId) {
+                  setDetailRetry(undefined);
+                  chooseModel(id);
+                }
+              }}
             />
           )}
+          {cfg.modelId &&
+            !revoked &&
+            (supportsThinking || (fixedRuntime && !observation)) && (
+              <Select
+                label="Thinking"
+                variant="preference"
+                value={cfg.effort || ""}
+                valueLabel={effortLabel}
+                onOpenChange={(open) => {
+                  if (open) {
+                    setInspecting(true);
+                    setInspectedModel(cfg.modelId);
+                  }
+                }}
+                description={
+                  detailError ||
+                  (inspecting &&
+                  inspectThinking &&
+                  !detail &&
+                  !error &&
+                  !expired
+                    ? "Loading thinking levels…"
+                    : undefined)
+                }
+                disabled={disabled || expired}
+                groups={[
+                  {
+                    label: "",
+                    options: [
+                      { value: "", label: "Automatic" },
+                      ...(cfg.effort &&
+                      !levels.some((level) => level.value === cfg.effort)
+                        ? [
+                            {
+                              value: cfg.effort,
+                              label: effortLabel,
+                              disabled: true,
+                            },
+                          ]
+                        : []),
+                      ...levels.map((level) => ({
+                        value: level.value,
+                        label: level.name,
+                      })),
+                    ],
+                  },
+                ]}
+                onValueChange={(effort) => {
+                  if (effort === (cfg.effort || "")) return;
+                  if (
+                    effort &&
+                    (!detail ||
+                      !thinkingLevels(detail, cfg.modelId).some(
+                        (l) => l.value === effort,
+                      ))
+                  ) {
+                    setDetailError(
+                      "Thinking choices expired. Refresh to choose a level.",
+                    );
+                    return;
+                  }
+                  if (chosenModel)
+                    chooseModel(
+                      chosenModel.id,
+                      effort,
+                      effort ? detail?.expiresAt : undefined,
+                    );
+                }}
+              />
+            )}
         </SettingsGroup>
+        {detailError && !expired && !revoked && (
+          <Button
+            disabled={disabled}
+            onClick={() => setDetailRetry({ modelId: cfg.modelId })}
+          >
+            Retry Thinking
+          </Button>
+        )}
         {note && !awaitingChoices && (
           <p
             role={error ? "alert" : "status"}

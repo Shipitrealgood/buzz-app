@@ -177,10 +177,10 @@ if that desktop app is up and running.
   **Settings → Agent setup → Harness defaults**.
 - On desktop, **Run on** shows **This computer** for a local harness or the
   cloud provider’s name. To create on a registered host in this community,
-  choose the host, an installed harness and one of its models. If the host
-  reports Thinking levels, open the model’s submenu to choose one or use **Automatic**
-  for the harness default. Create rechecks expired choices. If the host
-  lookup fails, continue with the selected harness or reopen Create to retry.
+  choose the host, an installed harness and one of its models. When **Thinking**
+  is available, choose a level or leave **Automatic** for the harness default.
+  If the levels fail to load, choose **Retry Thinking**. If the agent page says
+  **Setup unfinished**, choose **Finish setup** to continue with the same agent.
 - On the desktop that created a registered-host agent, open **Identity** to
   edit its model, Thinking and instructions. **Save for next Start** keeps the
   changes on this desktop. **Last applied on host** shows the last confirmed

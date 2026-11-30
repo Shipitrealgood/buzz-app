@@ -694,9 +694,17 @@ async fn hosted_lifecycle(requires_retry: bool) {
     let mgmt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mgmt_addr = mgmt_listener.local_addr().unwrap();
     let mgmt_srv = tokio::spawn(async move {
-        let (stream, _) = mgmt_listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        while let Some(Ok(msg)) = ws.next().await {
+        let mut incoming = None;
+        loop {
+            if incoming.is_none() {
+                let (stream, _) = mgmt_listener.accept().await.unwrap();
+                incoming = Some(tokio_tungstenite::accept_async(stream).await.unwrap());
+            }
+            let ws = incoming.as_mut().unwrap();
+            let Some(Ok(msg)) = ws.next().await else {
+                incoming = None;
+                continue;
+            };
             if !msg.is_text() {
                 continue;
             }
@@ -788,7 +796,7 @@ async fn hosted_lifecycle(requires_retry: bool) {
                                 "revision": 1
                             })
                         }
-                        "applied" | "start-applied" | "start-running" => {
+                        "applied" | "lose-read" | "start-applied" | "start-running" => {
                             let revision = authority.expected_revision + 1;
                             *rev_srv.lock().unwrap() = revision;
                             let receipt = wire::result(
@@ -856,6 +864,24 @@ async fn hosted_lifecycle(requires_retry: bool) {
                         "status" => json!({ "event": serde_json::to_string(&status_ev).unwrap() }),
                         "operation" => {
                             let op = q.operation_id.as_deref().unwrap();
+                            // Lose the first confirmation only after the host applied the command.
+                            if phase_srv.lock().unwrap().as_str() == "lose-read"
+                                && ops_srv.lock().unwrap().contains_key(op)
+                            {
+                                *phase_srv.lock().unwrap() = "applied".into();
+                                ws.send(
+                                    json!([
+                                        "CLOSED",
+                                        sub,
+                                        "resync_required: incomplete host snapshot"
+                                    ])
+                                    .to_string()
+                                    .into(),
+                                )
+                                .await
+                                .unwrap();
+                                continue;
+                            }
                             let latest_rev = *rev_srv.lock().unwrap();
                             ops_srv
                                 .lock()
@@ -1005,14 +1031,52 @@ async fn hosted_lifecycle(requires_retry: bool) {
         .try_into()
         .unwrap();
     assert_ne!(nip_oa_2, nip_oa_1);
-    *phase_mode.lock().unwrap() = "applied".into();
-    provider::activate_inner(
+    *phase_mode.lock().unwrap() = "lose-read".into();
+    let launched = provider::activate_inner(
         &session,
         device,
         &mut mgmt,
         input(nip_oa_2, Some("claude-sonnet")),
         Some(&k0_url),
     )
+    .await;
+    assert!(launched.is_err());
+    drop(mgmt);
+    let ws = NostrWsConnection::connect(&format!("ws://{mgmt_addr}"))
+        .await
+        .unwrap();
+    let mut mgmt = buzz_paired_owner::deployment::Management::from_authenticated(
+        true,
+        COMMUNITY,
+        owner.public_key(),
+        relay.public_key(),
+        ws,
+    )
+    .unwrap();
+    provider::recover_confirmation(launched, async |id| {
+        assert_eq!(id, retained_id);
+        assert!(provider::confirm_launch(
+            &session,
+            device,
+            &mut mgmt,
+            agent_pk,
+            &id,
+            Some("changed-model")
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("original selection"));
+        provider::confirm_launch(
+            &session,
+            device,
+            &mut mgmt,
+            agent_pk,
+            &id,
+            Some("claude-sonnet"),
+        )
+        .await
+    })
     .await
     .unwrap();
     assert_eq!(

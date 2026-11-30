@@ -2320,19 +2320,19 @@ it("looks up Thinking only for the chosen host model and sends the chosen level 
     await user.click(screen.getByRole("button", { name: /Model:/i }));
     (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
     await user.keyboard("{ArrowRight}");
-    (await screen.findByRole("menuitemradio", { name: id })).focus();
-    await user.keyboard("{ArrowRight}");
+    await user.click(await screen.findByRole("menuitemradio", { name: id }));
+    await user.click(await screen.findByRole("combobox", { name: "Thinking" }));
   };
   await select("Harness", "Codex");
   expect(hosts.models).toHaveBeenCalledTimes(1);
   await openThinking("gpt-first");
-  await user.click(await screen.findByRole("menuitemradio", { name: "LOW" }));
-  expect(screen.getByRole("button", { name: /Model:/ })).toHaveTextContent(
-    "Thinking: Low",
+  await user.click(await screen.findByRole("option", { name: "LOW" }));
+  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
+    "Low",
   );
   await openThinking("gpt-second");
-  expect(screen.queryByRole("menuitemradio", { name: "LOW" })).toBeNull();
-  await user.click(await screen.findByRole("menuitemradio", { name: "DEEP" }));
+  expect(screen.queryByRole("option", { name: "LOW" })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "DEEP" }));
   agents.create.mockImplementation(async (input: NewAgent) => {
     await remote.provision({
       ...input,
@@ -2370,16 +2370,14 @@ it("creates with Automatic when the optional Thinking lookup fails", async () =>
   await user.click(screen.getByRole("button", { name: /Model:/i }));
   (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
   await user.keyboard("{ArrowRight}");
-  (await screen.findByRole("menuitemradio", { name: "gpt-current" })).focus();
-  await user.keyboard("{ArrowRight}");
-  expect(
-    await screen.findByText("Could not load thinking levels"),
-  ).toBeVisible();
   await user.click(
-    await screen.findByRole("menuitemradio", { name: "Automatic" }),
+    await screen.findByRole("menuitemradio", { name: "gpt-current" }),
   );
-  expect(screen.getByRole("button", { name: /Model:/ })).toHaveTextContent(
-    "Thinking: Automatic",
+  expect(
+    await screen.findByText("Could not load thinking levels."),
+  ).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
+    "Automatic",
   );
   await user.click(createButton());
   expect(agents.create).toHaveBeenCalledWith(
@@ -2389,7 +2387,7 @@ it("creates with Automatic when the optional Thinking lookup fails", async () =>
   );
 });
 
-it("requires a fresh Thinking choice if its submenu stayed open past the model-specific expiry", async () => {
+it("requires a fresh Thinking choice after model-specific expiry", async () => {
   const { hosts, select, agents, user } = await hostedForm();
   const expiresAt = Math.floor(Date.now() / 1000) + 30;
   hosts.models.mockImplementation(async ({ modelId }) => {
@@ -2413,16 +2411,20 @@ it("requires a fresh Thinking choice if its submenu stayed open past the model-s
   await user.click(screen.getByRole("button", { name: /Model:/ }));
   (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
   await user.keyboard("{ArrowRight}");
-  (await screen.findByRole("menuitemradio", { name: "gpt-current" })).focus();
-  await user.keyboard("{ArrowRight}");
-  const high = await screen.findByRole("menuitemradio", { name: "High" });
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "gpt-current" }),
+  );
+  await user.click(await screen.findByRole("combobox", { name: "Thinking" }));
+  const high = await screen.findByRole("option", { name: "High" });
   const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAt * 1000);
   try {
     await user.click(high);
-    expect(await screen.findByRole("alert")).toHaveTextContent(/expired/);
-    expect(createButton()).toBeDisabled();
+    expect(await screen.findByText(/Thinking choices expired/)).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Thinking" }),
+    ).toHaveTextContent("Automatic");
     expect(agents.create).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await user.click(screen.getByRole("button", { name: "Retry Thinking" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Model:/ })).toBeEnabled(),
     );

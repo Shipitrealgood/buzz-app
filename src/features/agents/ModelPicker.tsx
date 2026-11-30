@@ -28,13 +28,6 @@ import { formatModelChoices } from "./formatModelDisplayName";
 import { Select } from "../../shared/design-system/ui/Select";
 import { routeModel, routeOf, useModelRoutes } from "./model-routes";
 
-type ModelEffort = Readonly<{
-  id: string;
-  label: string;
-  /** Host observation expiry, in Unix seconds. */
-  expiresAt?: number;
-}>;
-
 export type ModelChoice = Readonly<{
   /** The model ID saved in the type's config. */
   id: string;
@@ -46,11 +39,9 @@ export type ModelChoice = Readonly<{
   description?: string | undefined;
   /** Served on low-latency inference hardware; the family menu marks it Fast. */
   fast?: boolean;
-  efforts?: readonly ModelEffort[];
+  efforts?: readonly { id: string; label: string }[];
   effortScope?: string;
-  /** Offer Automatic while remote levels load or are unavailable. */
-  automaticEffort?: boolean;
-  loadEfforts?: (signal: AbortSignal) => Promise<readonly ModelEffort[]>;
+  loadEfforts?: () => Promise<readonly { id: string; label: string }[]>;
   /** A plugin's model route, e.g. Auto Balanced: listed first, beside
    * Default, and it picks the model and effort of each turn itself. */
   route?: boolean;

@@ -31,6 +31,7 @@ export function Select({
   value,
   groups,
   onValueChange,
+  onOpenChange,
   variant: requestedVariant = "inline",
   disabled = false,
   description,
@@ -74,6 +75,7 @@ export function Select({
   value: string;
   groups: readonly SelectGroup[];
   onValueChange: (value: string) => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const variant =
     requestedVariant === "preference" ? "compact" : requestedVariant;
@@ -100,6 +102,7 @@ export function Select({
         readOnly={readOnly}
         value={selectedValue}
         items={items}
+        onOpenChange={onOpenChange}
         onValueChange={(next, details) => {
           // Base UI's item-removal callback can still see the old selection
           // while registering a new list. Keep a valid controlled replacement.

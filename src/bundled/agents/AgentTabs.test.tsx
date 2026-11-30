@@ -294,14 +294,20 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
     await user.click(await screen.findByRole("button", { name: /Model:/ }));
     (await screen.findByRole("menuitem", { name: "OpenAI" })).focus();
     await user.keyboard("{ArrowRight}");
-    (await screen.findByRole("menuitemradio", { name: model })).focus();
-    await user.keyboard("{ArrowRight}");
+    await user.click(await screen.findByRole("menuitemradio", { name: model }));
+    await user.click(await screen.findByRole("combobox", { name: "Thinking" }));
   };
   expect(
-    await screen.findByRole("button", { name: /gpt-first.*Thinking: Low/ }),
+    await screen.findByRole("combobox", { name: "Thinking" }),
   ).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
+    "Low",
+  );
   expect(status).not.toHaveBeenCalled();
   expect(models).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("combobox", { name: "Thinking" }));
+  expect(await screen.findByRole("option", { name: "LOW" })).toBeVisible();
+  await user.keyboard("{Escape}");
   await user.click(screen.getByText(/Host controls/));
   expect(screen.getByText(/Status unavailable/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
@@ -319,18 +325,17 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   report("offline");
   expect(screen.getByRole("img", { name: "Presence: Offline" })).toBeVisible();
   await openThinking("gpt-second");
-  expect(screen.queryByRole("menuitemradio", { name: "LOW" })).toBeNull();
-  await user.click(await screen.findByRole("menuitemradio", { name: "DEEP" }));
-  expect(screen.getByRole("button", { name: /Model:/ })).toHaveTextContent(
-    "Thinking: Deep",
+  expect(screen.queryByRole("option", { name: "LOW" })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "DEEP" }));
+  expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveTextContent(
+    "Deep",
   );
   await openThinking("gpt-second");
-  expect(
-    await screen.findByRole("menuitemradio", { name: "DEEP" }),
-  ).toBeChecked();
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "Automatic" }),
+  expect(await screen.findByRole("option", { name: "DEEP" })).toHaveAttribute(
+    "aria-selected",
+    "true",
   );
+  await user.click(await screen.findByRole("option", { name: "Automatic" }));
   const instructions = screen.getByRole("textbox", { name: "Instructions" });
   await user.clear(instructions);
   await user.type(instructions, "Updated prompt");
@@ -355,7 +360,7 @@ it("edits the selected host model and its Thinking, saves locally and Starts the
   expect(screen.getByText("Original prompt")).toBeVisible();
   expect(models.mock.calls.map(([q]) => q.modelId)).toEqual([
     undefined,
-    "gpt-second",
+    "gpt-first",
     "gpt-second",
   ]);
   expect(status).toHaveBeenCalledOnce();
