@@ -339,6 +339,11 @@ impl<'a, 'b> OpCtx<'a, 'b> {
             .operation(self.d, &|| self.s.keys(), id)
             .await
             .map_err(|e| {
+                if let Some(refusal @ buzz_ws_client::WsClientError::DeploymentReadRefused(_)) =
+                    e.downcast_ref()
+                {
+                    return anyhow!(refusal.to_string());
+                }
                 let category = operation_error_category(&e);
                 if matches!(category, "read-closed" | "read-timeout") {
                     anyhow::Error::msg(InterruptedOperationRead {

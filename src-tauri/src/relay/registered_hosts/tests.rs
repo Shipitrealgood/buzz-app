@@ -864,6 +864,16 @@ async fn hosted_lifecycle(requires_retry: bool) {
                         "status" => json!({ "event": serde_json::to_string(&status_ev).unwrap() }),
                         "operation" => {
                             let op = q.operation_id.as_deref().unwrap();
+                            if phase_srv.lock().unwrap().as_str() == "refuse-read" {
+                                ws.send(
+                                    json!(["CLOSED", sub, "restricted: private fixture detail"])
+                                        .to_string()
+                                        .into(),
+                                )
+                                .await
+                                .unwrap();
+                                continue;
+                            }
                             // Lose the first confirmation only after the host applied the command.
                             if phase_srv.lock().unwrap().as_str() == "lose-read"
                                 && ops_srv.lock().unwrap().contains_key(op)
@@ -1036,7 +1046,7 @@ async fn hosted_lifecycle(requires_retry: bool) {
         &session,
         device,
         &mut mgmt,
-        input(nip_oa_2, Some("claude-sonnet")),
+        input(nip_oa_2.clone(), Some("claude-sonnet")),
         Some(&k0_url),
     )
     .await;
@@ -1079,6 +1089,24 @@ async fn hosted_lifecycle(requires_retry: bool) {
     })
     .await
     .unwrap();
+    *phase_mode.lock().unwrap() = "refuse-read".into();
+    let refused = provider::activate_inner(
+        &session,
+        device,
+        &mut mgmt,
+        input(nip_oa_2, Some("claude-sonnet")),
+        Some(&k0_url),
+    )
+    .await;
+    let error =
+        provider::recover_confirmation(refused, async |_| panic!("retried an explicit refusal"))
+            .await
+            .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The relay refused the deployment status request (restricted)."
+    );
+    *phase_mode.lock().unwrap() = "applied".into();
     assert_eq!(
         ops.lock().unwrap().len(),
         if requires_retry { 2 } else { 1 }

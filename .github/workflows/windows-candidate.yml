@@ -21,6 +21,6 @@ jobs:
       id-token: write
     with:
       candidates: true
-      # Package the registered-host presence and Start/Stop controls reviewed at 46864546.
+      # Package hosted Thinking and Create confirmation with explicit relay refusals.
       verify_registered_hosts: true
       preview_version: 1.0.7-preview.${{ github.run_number }}
